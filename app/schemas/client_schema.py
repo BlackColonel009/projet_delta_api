@@ -39,5 +39,9 @@ class ClientOut(BaseModel):
         from_attributes = True
 
 
+class ClientSearchOut(ClientOut):
+    approximate_match: bool = False
+
+
 class ClientWelcomeEmailRequest(BaseModel):
     language: Literal["fr", "en"] = "fr"

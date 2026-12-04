@@ -2,11 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from types import SimpleNamespace
 from typing import List, Optional
+from difflib import SequenceMatcher
+import re
+import unicodedata
 from app.database import get_db
 from app.models.model_client import Client
 from app.schemas.client_schema import (
     ClientCreate,
     ClientOut,
+    ClientSearchOut,
     ClientWelcomeEmailRequest,
 )
 from app.models.model_enterprise import Enterprise
@@ -151,11 +155,12 @@ def create_client(
     return client
 
 # 📋 Lister tous les clients liés à l'utilisateur
-@router.get("/", response_model=List[ClientOut])
+@router.get("/", response_model=List[ClientSearchOut], response_model_exclude_unset=True)
 def list_clients(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     search: Optional[str] = Query(None, min_length=1, max_length=120),
+    approximate: bool = Query(False),
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.commercial, RoleEnum.secretaire, RoleEnum.technicien] ))
 ):  
@@ -181,7 +186,86 @@ def list_clients(
         if normalized_phone:
             filters.append(phone_column.ilike(f"%{normalized_phone}%"))
 
+        scoped_query = query
         query = query.filter(or_(*filters))
+        if approximate and offset == 0:
+            exact_name = func.lower(func.trim(Client.nom)) == search_value.lower()
+            query = query.order_by(exact_name.desc())
+        matches = query.order_by(Client.id.desc()).offset(offset).limit(limit).all()
+
+        # Si la recherche textuelle trouve peu de résultats, complète avec des
+        # noms proches (fautes de frappe / espaces manquants). La recherche reste
+        # strictement limitée à l'entreprise courante et ne nécessite aucune
+        # extension PostgreSQL.
+        if (
+            approximate
+            and offset == 0
+            and len(matches) < limit
+            and len(search_value) >= 3
+            and any(char.isalpha() for char in search_value)
+            and "@" not in search_value
+            and not any(client.nom.strip().lower() == search_value.lower() for client in matches)
+        ):
+            def normalize(value: str) -> str:
+                decomposed = unicodedata.normalize("NFKD", value.casefold())
+                without_marks = "".join(
+                    char for char in decomposed
+                    if not unicodedata.combining(char)
+                )
+                return re.sub(r"[^a-z0-9]", "", without_marks)
+
+            target = normalize(search_value)
+            exact_ids = {client.id for client in matches}
+            candidates = (
+                scoped_query.order_by(Client.id.desc())
+                .limit(3000)
+                .all()
+            )
+            ranked = []
+            minimum_score = 0.74 if len(target) <= 4 else 0.62
+            for client in candidates:
+                if client.id in exact_ids:
+                    continue
+                normalized_name = normalize(client.nom or "")
+                if not normalized_name:
+                    continue
+                name_tokens = [normalize(token) for token in (client.nom or "").split()]
+                scores = [SequenceMatcher(None, target, normalized_name).ratio()]
+                scores.extend(
+                    SequenceMatcher(None, target, token).ratio()
+                    for token in name_tokens
+                    if token
+                )
+                if len(target) >= 5:
+                    # Le nom complet peut comporter plusieurs mots : évalue
+                    # également chaque mot saisi contre les mots du client.
+                    query_tokens = [normalize(token) for token in search_value.split()]
+                    query_tokens = [token for token in query_tokens if token]
+                    if query_tokens and name_tokens:
+                        token_scores = [
+                            max(
+                                SequenceMatcher(None, query_token, name_token).ratio()
+                                for name_token in name_tokens
+                            )
+                            for query_token in query_tokens
+                        ]
+                        scores.append(sum(token_scores) / len(token_scores))
+                score = max(scores)
+                if score >= minimum_score:
+                    ranked.append((score, client))
+
+            ranked.sort(key=lambda item: (item[0], item[1].id or 0), reverse=True)
+            remaining_slots = min(10, limit - len(matches))
+            matches.extend(
+                ClientSearchOut.model_validate(client).model_copy(
+                    update={"approximate_match": True}
+                )
+                for _, client in ranked[:remaining_slots]
+            )
+
+        # Les correspondances exactes restent en tête, puis les suggestions.
+        return matches
+
     return query.order_by(Client.id.desc()).offset(offset).limit(limit).all()
 
 
