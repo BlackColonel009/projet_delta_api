@@ -486,6 +486,14 @@ def list_produits(
             for field in text_fields
             for pattern in patterns
         ]
+        # La référence peut être accolée au reste du modèle (ex. FD0125DX).
+        # Une recherche par frontières de mots ne la trouvait pas; la variante
+        # compacte ignore espaces et ponctuation, sans limiter la requête aux
+        # produits déjà chargés par l'application.
+        compact_matches = [
+            _normalized_sql_text(field).ilike(f"%{compact_search}%")
+            for field in text_fields
+        ]
         code_matches = [
             _unaccented_sql_text(code_field).op("~*")(pattern)
             for code_field in (UniteProduit.tracabilite, UniteProduit.code_barre)
@@ -493,6 +501,10 @@ def list_produits(
         ]
         code_matches.extend(
             code_field.ilike(f"%{search.strip()}%")
+            for code_field in (UniteProduit.tracabilite, UniteProduit.code_barre)
+        )
+        code_matches.extend(
+            _normalized_sql_text(code_field).ilike(f"%{compact_search}%")
             for code_field in (UniteProduit.tracabilite, UniteProduit.code_barre)
         )
         allow_acronym = len(re.findall(r"[a-z]+|[0-9]+", _normalized_search)) > 1
@@ -508,6 +520,7 @@ def list_produits(
         query = query.filter(
             or_(
                 *flexible_matches,
+                *compact_matches,
                 Produit.unites.any(
                     (UniteProduit.enterprise_id == enterprise_id)
                     & or_(*code_matches)
@@ -527,7 +540,8 @@ def list_produits(
             *(
                 _unaccented_sql_text(Produit.nom).op("~*")(pattern)
                 for pattern in patterns
-            )
+            ),
+            _normalized_sql_text(Produit.nom).ilike(f"%{compact_search}%"),
         )
         if acronym_search and allow_acronym:
             name_matches = or_(
@@ -537,7 +551,7 @@ def list_produits(
         relevance = case(
             (_normalized_sql_text(Produit.nom) == compact_search, 0),
             (name_matches, 1),
-            (or_(*flexible_matches), 2),
+            (or_(*flexible_matches, *compact_matches), 2),
             else_=3,
         )
         query = query.order_by(
