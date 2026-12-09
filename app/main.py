@@ -35,6 +35,7 @@ from app.routes import rapport
 from app.routes import notification
 from app.routes import reset
 from app.routes import public_contact
+from app.routes import purchase_note
 from app.utils.security import (
     hash_password, verify_password, create_access_token,
     get_current_user, get_current_sub_user,
@@ -95,6 +96,7 @@ app.include_router(galerie.router)
 app.include_router(categorie.router)
 
 app.include_router(fournisseur.router)
+app.include_router(purchase_note.router)
 
 app.include_router(
     intervention.router,

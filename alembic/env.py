@@ -21,7 +21,7 @@ from app.models import (
     model_tutoriel,model_clientfollowup, model_depot, model_depot_service, model_depot_tarif, model_facture_depot, model_enterprise,
     model_depot_tarif_items, model_souscription, model_subscription_plan, model_subscription_request,
     model_stock_arrival, model_app_download, model_platform_contact_link,
-    model_invoice_share_event
+    model_invoice_share_event, model_purchase_note
 )
 
 # Config Alembic

@@ -45,6 +45,11 @@ router_ventes = APIRouter(prefix="/commandes-ventes", tags=["Commandes Ventes"])
 router_achats = APIRouter(prefix="/commandes-achats", tags=["Commandes Achats"])
 
 
+def _ensure_main_account(actor):
+    if not isinstance(actor, User) or not actor.is_main_user:
+        raise HTTPException(status_code=403, detail="Les achats sont réservés au compte principal.")
+
+
 def _serialize_ligne_commande(ligne):
     """Conserve le nom historique même si la fiche produit a été supprimée."""
     produit = getattr(ligne, "produit", None)
@@ -382,6 +387,7 @@ def create_commande_achat(
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin,  RoleEnum.gestionnaire_stock]))
 ):
+    _ensure_main_account(current_user)
     parent_user_id = actor_owner_id(current_user)
     enterprise_id = actor_enterprise_id(current_user)
     enforce_invoice_quota(db, current_user)
@@ -580,6 +586,7 @@ def get_commandes_achats(
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin,  RoleEnum.gestionnaire_stock]))
 ):  
+    _ensure_main_account(current_user)
     parent_user_id = actor_owner_id(current_user)
     query = db.query(CommandeAchat).filter(
         enterprise_scope_filter(CommandeAchat, current_user)
@@ -617,6 +624,7 @@ def count_commandes_achats(
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.gestionnaire_stock])),
 ):
+    _ensure_main_account(current_user)
     query = db.query(func.count(CommandeAchat.id)).filter(
         enterprise_scope_filter(CommandeAchat, current_user)
     )
@@ -633,6 +641,7 @@ def get_commande_achat(
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin,  RoleEnum.gestionnaire_stock]))
 ):
+    _ensure_main_account(current_user)
     parent_user_id = actor_owner_id(current_user)
     commande = db.query(CommandeAchat).options(
         selectinload(CommandeAchat.lignes).selectinload(LigneCommandeAchat.produit)

@@ -457,6 +457,12 @@ def list_facture_summaries(
         .order_by(Facture.date_creation.desc(), Facture.id.desc())
         .all()
     )
+    if not getattr(current_user, "is_main_user", False):
+        rows = [
+            (facture, total)
+            for facture, total in rows
+            if getattr(facture.type, "value", facture.type) != "achat"
+        ]
 
     items = []
     for facture, total_paye in rows:
@@ -514,6 +520,8 @@ def get_facture(
         .first()
 
     if not facture:
+        raise HTTPException(status_code=404, detail="Facture non trouvée")
+    if facture.type and facture.type.value == "achat" and not getattr(current_user, "is_main_user", False):
         raise HTTPException(status_code=404, detail="Facture non trouvée")
 
     # Récupérer toutes les unités liées à la commande vente (si facture liée)
@@ -627,6 +635,12 @@ def list_factures(
             joinedload(Facture.lignes).joinedload(LigneFacture.produit)
         )\
         .filter(enterprise_scope_filter(Facture, current_user)).all()
+    if not getattr(current_user, "is_main_user", False):
+        factures = [
+            facture
+            for facture in factures
+            if getattr(facture.type, "value", facture.type) != "achat"
+        ]
 
     result = []
 
