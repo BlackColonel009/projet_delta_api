@@ -596,6 +596,15 @@ def export_selected_products_report(
     units_by_product: dict[int, list[UniteProduit]] = {}
     for unit in units:
         units_by_product.setdefault(unit.produit_id, []).append(unit)
+    from app.models.model_assembly import Assembly, AssemblyUnit
+    assembly_rows = db.query(AssemblyUnit.product_id, Assembly).join(
+        Assembly, AssemblyUnit.assembly_id == Assembly.id,
+    ).filter(AssemblyUnit.product_id.in_(selected_ids),
+        Assembly.enterprise_id == actor_enterprise_id(current_user)
+    ).order_by(Assembly.id.desc()).all()
+    assemblies_by_product = {}
+    for product_id, assembly in assembly_rows:
+        assemblies_by_product.setdefault(product_id, {})[assembly.id] = assembly
 
     sales = db.query(LigneCommandeVente, CommandeVente, Client).join(
         CommandeVente,
@@ -758,6 +767,15 @@ def export_selected_products_report(
             ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
         ]))
         story.extend([stats, Spacer(1, 7)])
+        assemblies = assemblies_by_product.get(product.id, {}).values()
+        if assemblies:
+            story.append(Paragraph("<b>Assemblages :</b>", body_style))
+            for assembly in assemblies:
+                snapshot = assembly.snapshot
+                description = (f"~ {snapshot['target']['product_name']} [{snapshot['target']['code']}] : "
+                    + ", ".join(f"{u['product_name']} [{u['code']}]" for u in snapshot['components'])
+                    + f" — {assembly.status} — {assembly.created_by_name} — {assembly.created_at:%d/%m/%Y %H:%M}")
+                story.append(Paragraph(escape(description), small_style))
 
         characteristics = (product.caracteristiques or "").strip()
         if characteristics:
@@ -1178,7 +1196,11 @@ def delete_produit(
     if not produit:
         raise HTTPException(status_code=404, detail="Produit non trouvé")
 
+    # Serialize with assembly validation before deleting tracked units.
+    db.query(Produit).filter(Produit.id == produit.id).with_for_update().populate_existing().one()
     # 🧼 Suppression logique du produit
+    from app.services.assembly_service import ensure_product_not_assembled
+    ensure_product_not_assembled(db, produit.id, actor_enterprise_id(current_user))
     produit.date_suppression = datetime.utcnow()
 
     # 🗑 Suppression physique des unités associées

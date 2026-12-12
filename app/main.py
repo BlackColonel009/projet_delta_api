@@ -36,6 +36,7 @@ from app.routes import notification
 from app.routes import reset
 from app.routes import public_contact
 from app.routes import purchase_note
+from app.routes import assembly
 from app.utils.security import (
     hash_password, verify_password, create_access_token,
     get_current_user, get_current_sub_user,
@@ -144,6 +145,7 @@ app.include_router(vehicle_rental.router)
 app.include_router(property_rental.router)
 app.include_router(legacy_migration.router)
 app.include_router(stock_arrival.router)
+app.include_router(assembly.router)
 
 app.include_router(
     scanqr.router,

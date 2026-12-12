@@ -10,6 +10,7 @@ SUPPORTED_PLATFORMS = ("android", "windows")
 
 class AppDownloadUpdate(BaseModel):
     enabled: bool = False
+    download_mode: str = "external"
     download_url: str | None = Field(default=None, max_length=2048)
     version: str | None = Field(default=None, max_length=32)
     file_size_label: str | None = Field(default=None, max_length=40)
@@ -52,6 +53,14 @@ class AppDownloadUpdate(BaseModel):
             raise ValueError("L’empreinte SHA-256 doit contenir exactement 64 caractères hexadécimaux")
         return normalized
 
+    @field_validator("download_mode")
+    @classmethod
+    def validate_download_mode(cls, value: str):
+        value = value.strip().lower()
+        if value not in {"external", "hosted"}:
+            raise ValueError("Le mode doit être external ou hosted")
+        return value
+
     @field_validator("version")
     @classmethod
     def validate_version(cls, value: str | None):
@@ -64,7 +73,8 @@ class AppDownloadUpdate(BaseModel):
     @model_validator(mode="after")
     def enabled_release_requires_url(self):
         if self.enabled and not self.download_url:
-            raise ValueError("Un lien HTTPS est obligatoire pour activer le téléchargement")
+            if self.download_mode != "hosted":
+                raise ValueError("Un lien HTTPS est obligatoire pour activer le téléchargement")
         if self.enabled and not self.version:
             raise ValueError("La version publiée est obligatoire pour activer la mise à jour")
         return self
@@ -75,6 +85,7 @@ class AppDownloadOut(BaseModel):
 
     platform: str
     enabled: bool
+    download_mode: str = "external"
     download_url: str | None = None
     version: str | None = None
     file_size_label: str | None = None

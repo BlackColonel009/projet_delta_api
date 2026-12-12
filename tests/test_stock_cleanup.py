@@ -30,6 +30,15 @@ class _FakeQuery:
     def group_by(self, *_args):
         return self
 
+    def order_by(self, *_args):
+        return self
+
+    def with_for_update(self, *_args):
+        return self
+
+    def first(self):
+        return self.rows[0] if self.rows else None
+
     def all(self):
         return self.rows
 
@@ -89,7 +98,8 @@ class StockCleanupTests(unittest.TestCase):
             ]
         )
 
-        result = preview_stock_cleanup(db=db, current_user=self.admin)
+        result = preview_stock_cleanup(db=db, current_user=self.admin,
+            enterprise_context=SimpleNamespace(enterprise_id=1))
 
         self.assertEqual(result["eligible_count"], 10)
         self.assertEqual(result["protected_count"], 13)
@@ -116,7 +126,9 @@ class StockCleanupTests(unittest.TestCase):
         delete_query = _FakeQuery(deleted=2)
         db = _FakeDb(
             [
+                _FakeQuery(),  # lock products before reading units
                 _FakeQuery(rows=units),
+                _FakeQuery(),  # no active assembly targets
                 delete_query,
                 _FakeQuery(rows=[product]),
                 _FakeQuery(count_value=0),
@@ -128,6 +140,7 @@ class StockCleanupTests(unittest.TestCase):
                 StockCleanupRequest(confirmation=STOCK_CLEANUP_CONFIRMATION),
                 db=db,
                 current_user=self.admin,
+                enterprise_context=SimpleNamespace(enterprise_id=1),
             )
 
         id_filters = [

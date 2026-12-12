@@ -988,6 +988,8 @@ def _perform_transfer(db: Session, actor, data: StockTransferCreate) -> StockTra
         if len(units) != item.quantity:
             raise HTTPException(status_code=409, detail=f"Stock disponible insuffisant pour {source.nom}")
         codes = [unit.code_barre for unit in units if unit.code_barre]
+        from app.services.assembly_service import ensure_units_transferable
+        ensure_units_transferable(db, [unit.id for unit in units], source_id)
         if codes and db.query(UniteProduit.id).filter(
             UniteProduit.enterprise_id == destination.id,
             UniteProduit.code_barre.in_(codes),

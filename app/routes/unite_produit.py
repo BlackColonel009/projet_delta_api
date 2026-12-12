@@ -309,7 +309,8 @@ def preview_stock_cleanup(
         "eligible_count": available_count + unavailable_count,
         "available_count": available_count,
         "unavailable_count": unavailable_count,
-        "protected_count": sold_count + in_progress_count,
+        "protected_count": sold_count + in_progress_count + counts.get("integre", 0),
+        "integrated_count": counts.get("integre", 0),
         "sold_count": sold_count,
         "in_progress_count": in_progress_count,
         "affected_products": int(affected_products),
@@ -332,6 +333,8 @@ def cleanup_company_stock(
             detail=f'Tapez exactement « {STOCK_CLEANUP_CONFIRMATION} » pour confirmer.',
         )
 
+    # Same lock order as assembly validation: products, then units.
+    db.query(Produit).filter(Produit.enterprise_id == enterprise_context.enterprise_id).order_by(Produit.id).with_for_update().all()
     eligible_units = (
         db.query(UniteProduit)
         .join(UniteProduit.produit)
@@ -348,6 +351,8 @@ def cleanup_company_stock(
         if _normalized_status(unit.statut) in STOCK_CLEANUP_STATUSES
     ]
     unit_ids = [unit.id for unit in eligible_units]
+    from app.services.assembly_service import ensure_units_transferable
+    ensure_units_transferable(db, unit_ids, enterprise_context.enterprise_id)
     product_ids = {unit.produit_id for unit in eligible_units if unit.produit_id}
     available_count = sum(
         _normalized_status(unit.statut) == "disponible" for unit in eligible_units
@@ -440,6 +445,12 @@ def delete_unite_produit(
         )
 
     produit = unite.produit  # récupération avant suppression
+    db.query(Produit).filter(Produit.id == produit.id).with_for_update().populate_existing().one()
+    db.refresh(unite)
+    if _normalized_status(unite.statut) != "disponible":
+        raise HTTPException(409, "L’unité n’est plus disponible")
+    from app.services.assembly_service import ensure_units_transferable
+    ensure_units_transferable(db, [unite.id], actor_enterprise_id(current_user))
 
     # Supprimer l'unité
     unite.statut = "indisponible"

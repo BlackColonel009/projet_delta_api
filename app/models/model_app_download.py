@@ -11,6 +11,7 @@ class AppDownloadSetting(Base):
     id = Column(Integer, primary_key=True, index=True)
     platform = Column(String(16), nullable=False, unique=True, index=True)
     enabled = Column(Boolean, nullable=False, default=False)
+    download_mode = Column(String(16), nullable=False, default="external", server_default="external")
     download_url = Column(String(2048), nullable=True)
     version = Column(String(32), nullable=True)
     file_size_label = Column(String(40), nullable=True)

@@ -31,6 +31,8 @@ from app.models.model_produit import Produit
 from app.models.model_rapport import Rapport
 from app.models.model_unite_produit import UniteProduit
 from app.models.model_user import SubUser
+from app.models.model_assembly import Assembly, AssemblyUnit
+from app.models.model_enterprise import Enterprise, EnterpriseGroup
 
 
 def clear_company_operational_data(db: Session, owner_id: int) -> None:
@@ -52,6 +54,10 @@ def clear_company_operational_data(db: Session, owner_id: int) -> None:
         Intervention.user_id == owner_id
     )
     sub_user_ids = db.query(SubUser.id).filter(SubUser.parent_user_id == owner_id)
+    enterprise_ids = db.query(Enterprise.id).join(EnterpriseGroup, Enterprise.group_id == EnterpriseGroup.id).filter(EnterpriseGroup.owner_user_id == owner_id)
+    assembly_ids = db.query(Assembly.id).filter(Assembly.enterprise_id.in_(enterprise_ids))
+    db.query(AssemblyUnit).filter(AssemblyUnit.assembly_id.in_(assembly_ids)).delete(synchronize_session=False)
+    db.query(Assembly).filter(Assembly.enterprise_id.in_(enterprise_ids)).delete(synchronize_session=False)
 
     db.query(Paiement).filter(
         or_(Paiement.user_id == owner_id, Paiement.facture_id.in_(invoice_ids))
