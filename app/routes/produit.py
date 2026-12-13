@@ -574,11 +574,23 @@ def export_selected_products_report(
     db: Session = Depends(get_db),
     current_user=Depends(All_required()),
 ):
+    from app.utils.i18n import user_text
+    def text(french, english):
+        return user_text(current_user, french, english)
+    def status_label(value):
+        labels = {
+            "draft": ("Brouillon", "Draft"), "validated": ("Validé", "Validated"),
+            "cancelled": ("Annulé", "Cancelled"), "disponible": ("Disponible", "Available"),
+            "indisponible": ("Indisponible", "Unavailable"), "integre": ("Intégré", "Integrated"),
+            "vendu": ("Vendu", "Sold"), "en cours": ("En cours", "In progress"),
+            "en_attente": ("En attente", "Pending"), "validée": ("Validée", "Validated"),
+        }
+        return text(*labels[value]) if value in labels else value
     selected_ids = list(dict.fromkeys(product_ids))
     if not selected_ids or len(selected_ids) > 200:
         raise HTTPException(
             status_code=422,
-            detail="Sélectionnez entre 1 et 200 produits pour le rapport.",
+            detail=text("Sélectionnez entre 1 et 200 produits pour le rapport.", "Select between 1 and 200 products for the report."),
         )
 
     products = db.query(Produit).options(joinedload(Produit.categorie)).filter(
@@ -588,7 +600,7 @@ def export_selected_products_report(
     ).all()
     if len(products) != len(selected_ids):
         # Ne révèle pas si un identifiant existe dans une autre entreprise.
-        raise HTTPException(status_code=404, detail="Un ou plusieurs produits sont introuvables.")
+        raise HTTPException(status_code=404, detail=text("Un ou plusieurs produits sont introuvables.", "One or more products could not be found."))
 
     units = db.query(UniteProduit).filter(
         UniteProduit.produit_id.in_(selected_ids),
@@ -653,7 +665,7 @@ def export_selected_products_report(
         leftMargin=1.6 * cm,
         topMargin=1.7 * cm,
         bottomMargin=1.7 * cm,
-        title="Rapport personnalisé des produits",
+        title=text("Rapport personnalisé des produits", "Custom product report"),
         author="Trade Care",
     )
     base_styles = getSampleStyleSheet()
@@ -710,16 +722,16 @@ def export_selected_products_report(
     )
 
     story = [
-        Paragraph("Rapport personnalisé des produits", title_style),
+        Paragraph(text("Rapport personnalisé des produits", "Custom product report"), title_style),
         Paragraph(
-            f"{len(ordered_products)} produit(s) sélectionné(s) · "
-            f"Généré le {datetime.now().strftime('%d/%m/%Y à %H:%M')}",
+            f"{len(ordered_products)} {text('produit(s) sélectionné(s)', 'selected product(s)')} · "
+            f"{text('Généré le', 'Generated on')} {datetime.now().strftime('%d/%m/%Y %H:%M')}",
             subtitle_style,
         ),
         Paragraph(
-            "Stock de départ connu = nombre d’unités encore rattachées à la fiche, "
+            text("Stock de départ connu = nombre d’unités encore rattachées à la fiche, "
             "tous statuts confondus. Les suppressions définitives antérieures ne "
-            "peuvent pas être reconstituées.",
+            "peuvent pas être reconstituées.", "Known initial stock is the number of units still linked to the product across all statuses. Previous permanent deletions cannot be reconstructed."),
             small_style,
         ),
         Spacer(1, 8),
@@ -745,9 +757,9 @@ def export_selected_products_report(
         )
         other = max(0, len(product_units) - available - pending - sold)
         category = getattr(product.categorie, "nom", None)
-        story.append(Paragraph(f"{index}. {escape(product.nom or 'Produit sans nom')}", product_style))
+        story.append(Paragraph(f"{index}. {escape(product.nom or text('Produit sans nom', 'Unnamed product'))}", product_style))
         stats = Table(
-            [["CATÉGORIE", "STOCK DÉPART*", "DISPONIBLE", "EN ATTENTE", "VENDU", "AUTRES"],
+            [[text("CATÉGORIE", "CATEGORY"), text("STOCK DÉPART*", "INITIAL STOCK*"), text("DISPONIBLE", "AVAILABLE"), text("EN ATTENTE", "PENDING"), text("VENDU", "SOLD"), text("AUTRES", "OTHER")],
              [escape(str(category or "—")), str(len(product_units)), str(available),
               str(pending), str(sold), str(other)]],
             colWidths=[4.3 * cm, 2.7 * cm, 2.5 * cm, 2.7 * cm, 2.2 * cm, 2.6 * cm],
@@ -769,23 +781,23 @@ def export_selected_products_report(
         story.extend([stats, Spacer(1, 7)])
         assemblies = assemblies_by_product.get(product.id, {}).values()
         if assemblies:
-            story.append(Paragraph("<b>Assemblages :</b>", body_style))
+            story.append(Paragraph(text("<b>Assemblages :</b>", "<b>Assemblies:</b>"), body_style))
             for assembly in assemblies:
                 snapshot = assembly.snapshot
                 description = (f"~ {snapshot['target']['product_name']} [{snapshot['target']['code']}] : "
                     + ", ".join(f"{u['product_name']} [{u['code']}]" for u in snapshot['components'])
-                    + f" — {assembly.status} — {assembly.created_by_name} — {assembly.created_at:%d/%m/%Y %H:%M}")
+                    + f" — {status_label(assembly.status)} — {assembly.created_by_name} — {assembly.created_at:%d/%m/%Y %H:%M}")
                 story.append(Paragraph(escape(description), small_style))
 
         characteristics = (product.caracteristiques or "").strip()
         if characteristics:
             formatted_characteristics = escape(characteristics).replace("\n", "<br/>")
             story.append(Paragraph(
-                f"<b>Caractéristiques :</b> {formatted_characteristics}", body_style
+                f"<b>{text('Caractéristiques :', 'Specifications:')}</b> {formatted_characteristics}", body_style
             ))
         if product.couleur:
             story.append(Paragraph(
-                f"<b>Couleur :</b> {escape(product.couleur)}", body_style
+                f"<b>{text('Couleur :', 'Color:')}</b> {escape(product.couleur)}", body_style
             ))
 
         code_entries = []
@@ -796,33 +808,33 @@ def export_selected_products_report(
                 if value and value.strip()
             ))
             if code_values:
-                status = (unit.statut or "statut inconnu").replace("_", " ")
+                status = status_label(unit.statut or text("statut inconnu", "unknown status")).replace("_", " ")
                 code_entries.append(f"{', '.join(code_values)} [{status}]")
-        story.append(Paragraph("<b>Codes-barres / traçabilités liés :</b>", body_style))
+        story.append(Paragraph(text("<b>Codes-barres / traçabilités liés :</b>", "<b>Linked barcodes / traceability codes:</b>"), body_style))
         if code_entries:
             for start in range(0, len(code_entries), 8):
                 chunk = "<br/>".join(escape(value) for value in code_entries[start:start + 8])
                 story.append(Paragraph(chunk, small_style))
         else:
-            story.append(Paragraph("Aucun code lié.", small_style))
+            story.append(Paragraph(text("Aucun code lié.", "No linked codes."), small_style))
         if index < len(ordered_products):
             story.append(Spacer(1, 10))
 
     story.extend([
         PageBreak(),
-        Paragraph("Achats clients des produits sélectionnés", section_style),
+        Paragraph(text("Achats clients des produits sélectionnés", "Customer purchases of selected products"), section_style),
         Paragraph(
-            "Historique des ventes validées ou en attente, avec les codes rattachés "
-            "à chaque commande lorsqu’ils sont enregistrés.",
+            text("Historique des ventes validées ou en attente, avec les codes rattachés "
+            "à chaque commande lorsqu’ils sont enregistrés.", "Validated or pending sales history, with codes linked to each order when recorded."),
             subtitle_style,
         ),
     ])
     has_sales = False
     for product in ordered_products:
         product_sales = sales_by_product.get(product.id, [])
-        story.append(Paragraph(escape(product.nom or "Produit sans nom"), product_style))
+        story.append(Paragraph(escape(product.nom or text("Produit sans nom", "Unnamed product")), product_style))
         if not product_sales:
-            story.append(Paragraph("Aucun achat client enregistré pour ce produit.", body_style))
+            story.append(Paragraph(text("Aucun achat client enregistré pour ce produit.", "No customer purchases recorded for this product."), body_style))
             story.append(Spacer(1, 8))
             continue
 
@@ -839,10 +851,10 @@ def export_selected_products_report(
             )
             metadata = Table(
                 [[
-                    Paragraph(f"<b>Client</b><br/>{escape(client.nom or 'Client sans nom')}", small_style),
+                    Paragraph(f"<b>{text('Client', 'Customer')}</b><br/>{escape(client.nom or text('Client sans nom', 'Unnamed customer'))}", small_style),
                     Paragraph(f"<b>Date</b><br/>{date_label}", small_style),
-                    Paragraph(f"<b>Quantité</b><br/>{line.quantite}", small_style),
-                    Paragraph(f"<b>Statut</b><br/>{escape(order.statut or '—')}", small_style),
+                    Paragraph(f"<b>{text('Quantité', 'Quantity')}</b><br/>{line.quantite}", small_style),
+                    Paragraph(f"<b>{text('Statut', 'Status')}</b><br/>{escape(status_label(order.statut or '—'))}", small_style),
                 ]],
                 colWidths=[6.2 * cm, 2.8 * cm, 2.5 * cm, 4.8 * cm],
             )
@@ -867,7 +879,7 @@ def export_selected_products_report(
                 )
             linked_codes = list(dict.fromkeys(linked_codes))
             if linked_codes:
-                story.append(Paragraph("<b>Codes liés à cette vente :</b>", small_style))
+                story.append(Paragraph(text("<b>Codes liés à cette vente :</b>", "<b>Codes linked to this sale:</b>"), small_style))
                 for start in range(0, len(linked_codes), 8):
                     chunk = " · ".join(
                         escape(code) for code in linked_codes[start:start + 8]
@@ -875,17 +887,17 @@ def export_selected_products_report(
                     story.append(Paragraph(chunk, small_style))
             elif product_has_codes:
                 story.append(Paragraph(
-                    "Des codes existent sur la fiche, mais aucun n’est rattaché "
-                    "à cette vente.",
+                    text("Des codes existent sur la fiche, mais aucun n’est rattaché "
+                    "à cette vente.", "Codes exist on the product record, but none are linked to this sale."),
                     small_style,
                 ))
             else:
-                story.append(Paragraph("Aucun code enregistré pour ce produit.", small_style))
+                story.append(Paragraph(text("Aucun code enregistré pour ce produit.", "No codes recorded for this product."), small_style))
             story.append(Spacer(1, 8))
 
     if not has_sales:
         story.append(Paragraph(
-            "Aucun achat client n’a été enregistré pour les produits sélectionnés.",
+            text("Aucun achat client n’a été enregistré pour les produits sélectionnés.", "No customer purchases recorded for the selected products."),
             body_style,
         ))
 
@@ -895,7 +907,7 @@ def export_selected_products_report(
         canvas.line(1.6 * cm, 1.25 * cm, A4[0] - 1.6 * cm, 1.25 * cm)
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(pdf_colors.HexColor("#647784"))
-        canvas.drawString(1.6 * cm, 0.85 * cm, "Trade Care · Rapport produits et achats")
+        canvas.drawString(1.6 * cm, 0.85 * cm, text("Trade Care · Rapport produits et achats", "Trade Care · Products and purchases report"))
         canvas.drawRightString(A4[0] - 1.6 * cm, 0.85 * cm, f"Page {doc.page}")
         canvas.restoreState()
 
@@ -1200,7 +1212,7 @@ def delete_produit(
     db.query(Produit).filter(Produit.id == produit.id).with_for_update().populate_existing().one()
     # 🧼 Suppression logique du produit
     from app.services.assembly_service import ensure_product_not_assembled
-    ensure_product_not_assembled(db, produit.id, actor_enterprise_id(current_user))
+    ensure_product_not_assembled(db, produit.id, actor_enterprise_id(current_user), current_user)
     produit.date_suppression = datetime.utcnow()
 
     # 🗑 Suppression physique des unités associées

@@ -352,7 +352,7 @@ def cleanup_company_stock(
     ]
     unit_ids = [unit.id for unit in eligible_units]
     from app.services.assembly_service import ensure_units_transferable
-    ensure_units_transferable(db, unit_ids, enterprise_context.enterprise_id)
+    ensure_units_transferable(db, unit_ids, enterprise_context.enterprise_id, current_user)
     product_ids = {unit.produit_id for unit in eligible_units if unit.produit_id}
     available_count = sum(
         _normalized_status(unit.statut) == "disponible" for unit in eligible_units
@@ -450,7 +450,7 @@ def delete_unite_produit(
     if _normalized_status(unite.statut) != "disponible":
         raise HTTPException(409, "L’unité n’est plus disponible")
     from app.services.assembly_service import ensure_units_transferable
-    ensure_units_transferable(db, [unite.id], actor_enterprise_id(current_user))
+    ensure_units_transferable(db, [unite.id], actor_enterprise_id(current_user), current_user)
 
     # Supprimer l'unité
     unite.statut = "indisponible"

@@ -54,6 +54,29 @@ class AssemblyTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 AssemblyDraftCreate(target_unit_id=self.target.id, component_unit_ids=ids)
 
+    def test_english_validation_and_error_messages(self):
+        from app.routes.assembly import draft_payload
+        self.actor.interface_language = 'en'
+        with self.assertRaises(HTTPException) as error:
+            draft_payload({'target_unit_id': self.target.id, 'component_unit_ids': [self.target.id]}, self.actor)
+        self.assertEqual(error.exception.detail, 'A unit cannot be its own component')
+        with self.assertRaises(HTTPException) as error:
+            search_units('!!!', 0, 30, self.db, self.actor)
+        self.assertEqual(error.exception.detail, 'Invalid search')
+        with self.assertRaises(HTTPException) as error:
+            detail(999999, self.db, self.actor)
+        self.assertEqual(error.exception.detail, 'Assembly not found')
+        aid = self.draft()
+        validate(aid, self.db, self.actor)
+        self.target.statut = 'vendu'
+        self.db.commit()
+        with self.assertRaises(HTTPException) as error:
+            cancel(aid, self.db, self.actor)
+        self.assertIn('target machine must be available', error.exception.detail)
+        with self.assertRaises(HTTPException) as error:
+            ensure_product_not_assembled(self.db, self.pc.id, self.enterprise_id, self.actor)
+        self.assertIn('active assembly', error.exception.detail)
+
     def test_draft_leaves_stock_and_snapshots_codes(self):
         row = detail(self.draft(), self.db, self.actor)
         self.assertEqual(row['snapshot']['components'][0]['code'], 'RAM001')
@@ -131,6 +154,26 @@ class AssemblyTests(unittest.TestCase):
         validate(aid, self.db, self.actor)
         self.assertEqual(search_units('RAM001', 0, 30, self.db, self.actor), [])
 
+    def test_unit_search_covers_beyond_first_page(self):
+        units = [UniteProduit(produit_id=self.ram.id, enterprise_id=self.enterprise_id,
+            code_barre=f'EXTRA-{i:03}', tracabilite=f'QR-EXTRA-{i:03}', statut='disponible') for i in range(65)]
+        self.db.add_all(units)
+        self.db.commit()
+        found = search_units('EXTRA-064', 0, 30, self.db, self.actor)
+        self.assertEqual([u['unit_id'] for u in found], [units[-1].id])
+        pages = [search_units('RAM', offset, 30, self.db, self.actor) for offset in (0, 30, 60)]
+        self.assertEqual(len({u['unit_id'] for page in pages for u in page}), 66)
+        excluded = ','.join(str(u['unit_id']) for u in pages[0])
+        self.assertEqual(len(search_units('RAM', 0, 30, self.db, self.actor, excluded)), 30)
+
+    def test_unit_search_words_characteristics_and_spacing(self):
+        self.pc.nom = 'HP OmnibookFD0125'
+        self.pc.caracteristiques = 'Core    5 SSD 512 Go'
+        self.db.commit()
+        for search in ('fd0125', 'HP fd0125', 'core5', '512 HP', 'core    5'):
+            result = search_units(search, 0, 30, self.db, self.actor)
+            self.assertIn(self.target.id, [u['unit_id'] for u in result], search)
+
     def test_reassigned_unit_invalidates_draft(self):
         aid = self.draft()
         self.component.produit_id = self.pc.id
@@ -166,10 +209,15 @@ class AssemblyTests(unittest.TestCase):
         def paragraph(text, *args, **kwargs):
             seen.append(text)
             return original(text, *args, **kwargs)
-        with patch.object(produit, 'Paragraph', side_effect=paragraph):
-            response = produit.export_selected_products_report([self.pc.id, self.ram.id], self.db, self.actor)
-        self.assertEqual(response.media_type, 'application/pdf')
-        self.assertTrue(any('PC001' in text and 'RAM001' in text for text in seen))
+        for language, title, status in [('fr', 'Rapport personnalisé des produits', 'Validé'), ('en', 'Custom product report', 'Validated')]:
+            with self.subTest(language=language):
+                self.actor.interface_language = language
+                seen.clear()
+                with patch.object(produit, 'Paragraph', side_effect=paragraph):
+                    response = produit.export_selected_products_report([self.pc.id, self.ram.id], self.db, self.actor)
+                self.assertEqual(response.media_type, 'application/pdf')
+                self.assertIn(title, seen)
+                self.assertTrue(any('PC001' in text and 'RAM001' in text and status in text for text in seen))
 
 
 if __name__ == '__main__':
