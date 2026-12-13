@@ -54,6 +54,18 @@ class AssemblyTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 AssemblyDraftCreate(target_unit_id=self.target.id, component_unit_ids=ids)
 
+    def test_only_drafts_can_be_deleted(self):
+        from app.routes.assembly import delete_draft
+        aid = self.draft()
+        delete_draft(aid, self.db, self.actor)
+        self.assertIsNone(self.db.get(Assembly, aid))
+        aid = self.draft()
+        validate(aid, self.db, self.actor)
+        with self.assertRaises(HTTPException) as error:
+            delete_draft(aid, self.db, self.actor)
+        self.assertEqual(error.exception.status_code, 409)
+        self.db.rollback()
+
     def test_english_validation_and_error_messages(self):
         from app.routes.assembly import draft_payload
         self.actor.interface_language = 'en'

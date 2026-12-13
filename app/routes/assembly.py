@@ -1,5 +1,5 @@
 """Enterprise-scoped assemblies: drafts, indexed unit lookup and stock transitions."""
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy.orm import Session, joinedload
@@ -167,6 +167,20 @@ def validate(assembly_id: int, db: Session = Depends(get_db), actor=Depends(acce
 @router.post("/{assembly_id}/cancel")
 def cancel(assembly_id: int, db: Session = Depends(get_db), actor=Depends(access)):
     return _transition(assembly_id, db, actor, True)
+
+
+@router.delete("/{assembly_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_draft(assembly_id: int, db: Session = Depends(get_db), actor=Depends(access)):
+    row = db.query(Assembly).filter(Assembly.id == assembly_id,
+        Assembly.enterprise_id == actor_enterprise_id(actor)).with_for_update().first()
+    if not row:
+        raise HTTPException(404, user_text(actor, "Brouillon introuvable", "Draft not found"))
+    if row.status != "draft":
+        raise HTTPException(409, user_text(actor, "Seul un brouillon peut être supprimé. Un assemblage validé doit être annulé pour restituer les composants.", "Only drafts can be deleted. Cancel a validated assembly to restore the components."))
+    db.query(AssemblyUnit).filter(AssemblyUnit.assembly_id == row.id).delete(synchronize_session=False)
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _transition(assembly_id, db, actor, cancel):

@@ -86,6 +86,8 @@ def delete_purchase_note(
     ).first()
     if note is None:
         raise HTTPException(status_code=404, detail="Note d'achat introuvable.")
+    if note.stock_product_id is not None:
+        raise HTTPException(status_code=409, detail="Cette note a déjà créé un produit en stock et ne peut plus être supprimée.")
     db.delete(note)
     db.commit()
 

@@ -879,6 +879,21 @@ def validate_arrival(
     return {"message": "Arrivage validé et stock mis à jour", "arrival_id": arrival.id}
 
 
+@router.delete("/{arrival_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_arrival_draft(
+    arrival_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(check_role([RoleEnum.admin, RoleEnum.gestionnaire_stock])),
+):
+    arrival = _arrival_or_404(db, current_user, arrival_id, lock=True)
+    _assert_draft(arrival)
+    if arrival.lines:
+        raise HTTPException(status_code=409, detail="Retirez les lignes de l’arrivage avant de supprimer son brouillon.")
+    db.delete(arrival)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 def _destination_product(db: Session, source: Produit, destination: Enterprise, owner_id: int) -> Produit:
     if not source.catalog_key:
         source.catalog_key = str(uuid4())

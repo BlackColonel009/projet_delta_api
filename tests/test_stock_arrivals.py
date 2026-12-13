@@ -18,6 +18,8 @@ from app.models.model_stock_arrival import (
 from app.models.model_unite_produit import UniteProduit
 from app.models.model_user import User
 from app.routes.stock_arrival import (
+    create_arrival,
+    delete_arrival_draft,
     export_arrivals_report,
     link_existing_units_to_arrival,
     product_arrival_units,
@@ -26,6 +28,7 @@ from app.routes.stock_arrival import (
 )
 from app.routes.produit import _with_available_quantities
 from app.schemas.stock_arrival_schema import (
+    StockArrivalCreate,
     StockArrivalExistingUnitsLink,
     StockTransferCreate,
     StockTransferItem,
@@ -124,6 +127,20 @@ class StockArrivalWorkflowTests(unittest.TestCase):
             self.db.query(StockArrival).get(self.arrival.id).status,
             "validated",
         )
+
+    def test_arrival_delete_is_draft_and_empty_only(self):
+        empty = create_arrival(
+            StockArrivalCreate(name="Brouillon vide"), self.db, self.owner
+        )
+        delete_arrival_draft(empty["id"], self.db, self.owner)
+        self.assertIsNone(self.db.get(StockArrival, empty["id"]))
+        with self.assertRaises(HTTPException) as error:
+            delete_arrival_draft(self.arrival.id, self.db, self.owner)
+        self.assertEqual(error.exception.status_code, 409)
+        validate_arrival(self.arrival.id, self.db, self.owner)
+        with self.assertRaises(HTTPException) as error:
+            delete_arrival_draft(self.arrival.id, self.db, self.owner)
+        self.assertEqual(error.exception.status_code, 409)
 
     def test_existing_stock_can_be_linked_without_duplication(self):
         retrospective = StockArrival(
