@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    NEWS_TRANSLATION_PORT: int | None = None
     PROJECT_NAME: str = "Projet DELTA"
     PROJECT_VERSION: str = "1.0.0"
     # Obligatoire et chargé depuis .env : aucune URL de base de données ni

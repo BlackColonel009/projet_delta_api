@@ -70,6 +70,8 @@ app.mount("/static", StaticFiles(directory="upload"), name="static")
 app.include_router(admin_subscription.router)
 app.include_router(subscription_plan.router)
 app.include_router(subscription_request.router)
+from app.routes import news
+app.include_router(news.router)
 app.include_router(app_download.router)
 app.include_router(platform_contact_link.router)
 
