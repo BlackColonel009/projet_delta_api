@@ -4,7 +4,7 @@ from html import escape
 from io import BytesIO
 from textwrap import wrap
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_JUSTIFY
@@ -304,6 +304,7 @@ def _build_complete_report(
     depenses,
     generated_at,
     company=None,
+    period_label=None,
 ):
     styles = _styles(company)
     body = styles["TradeCareBody"]
@@ -311,6 +312,7 @@ def _build_complete_report(
     story = [
         Spacer(1, 1.3 * cm),
         Paragraph("Rapport Financier Global", styles["TradeCareCoverTitle"]),
+        *([Paragraph(escape(period_label), styles["TradeCareSmall"])] if period_label else []),
         HRFlowable(width="100%", thickness=2, color=PRIMARY, spaceAfter=24),
         Paragraph("Sommaire", styles["TradeCareSummaryLabel"]),
         Spacer(1, 10),
@@ -395,7 +397,7 @@ def _build_complete_report(
     )
 
 
-def _build_expense_report(buffer, devise, depenses, company=None):
+def _build_expense_report(buffer, devise, depenses, company=None, period_label=None):
     styles = _styles(company)
     body = styles["TradeCareBody"]
     center = styles["TradeCareCenter"]
@@ -411,12 +413,13 @@ def _build_expense_report(buffer, devise, depenses, company=None):
             ]
         )
     story = [*_title_block("Rapport des Dépenses", styles)]
+    _add_period_caption(story, styles, period_label)
     story.extend(_activity_analysis(company, depenses, devise, expenses=True))
     story.append(_styled_table(data, [2.1 * cm, 5.0 * cm, 3.2 * cm, 3.5 * cm, 2.8 * cm], alignments={0: "CENTER", 2: "RIGHT", 4: "CENTER"}))
     _document(buffer, company=company).build(story, onFirstPage=_decorate_page, onLaterPages=_decorate_page)
 
 
-def _build_sales_report(buffer, devise, ventes, company=None):
+def _build_sales_report(buffer, devise, ventes, company=None, period_label=None):
     styles = _styles(company)
     body = styles["TradeCareBody"]
     center = styles["TradeCareCenter"]
@@ -438,12 +441,13 @@ def _build_sales_report(buffer, devise, ventes, company=None):
             ]
         )
     story = [*_title_block("Rapport des Ventes", styles)]
+    _add_period_caption(story, styles, period_label)
     story.extend(_activity_analysis(company, ventes, devise))
     story.append(_styled_table(data, [1.7 * cm, 2.8 * cm, 5.1 * cm, 2.5 * cm, 2.6 * cm, 2.2 * cm], alignments={0: "CENTER", 3: "RIGHT", 4: "CENTER", 5: "CENTER"}))
     _document(buffer, company=company).build(story, onFirstPage=_decorate_page, onLaterPages=_decorate_page)
 
 
-def _build_purchase_report(buffer, devise, achats, company=None):
+def _build_purchase_report(buffer, devise, achats, company=None, period_label=None):
     styles = _styles(company)
     body = styles["TradeCareBody"]
     center = styles["TradeCareCenter"]
@@ -459,6 +463,7 @@ def _build_purchase_report(buffer, devise, achats, company=None):
             ]
         )
     story = [*_title_block("Rapport des Achats", styles)]
+    _add_period_caption(story, styles, period_label)
     story.extend(_activity_analysis(company, achats, devise))
     story.append(_styled_table(data, [2.2 * cm, 7.0 * cm, 4.0 * cm, 3.4 * cm], alignments={0: "CENTER", 2: "RIGHT", 3: "CENTER"}))
     _document(buffer, company=company).build(story, onFirstPage=_decorate_page, onLaterPages=_decorate_page)
@@ -556,8 +561,41 @@ def _response(buffer, filename):
     )
 
 
+def _apply_period(query, column, date_debut, date_fin):
+    """Applique une période inclusive sur des dates civiles complètes."""
+    if date_debut and date_fin and date_debut > date_fin:
+        raise HTTPException(
+            status_code=422,
+            detail="La date de début doit précéder ou égaler la date de fin.",
+        )
+    if date_debut:
+        start_at = datetime.datetime.combine(date_debut, datetime.time.min)
+        query = query.filter(column >= start_at)
+    if date_fin:
+        end_exclusive = datetime.datetime.combine(
+            date_fin + datetime.timedelta(days=1), datetime.time.min
+        )
+        query = query.filter(column < end_exclusive)
+    return query
+
+
+def _period_label(date_debut, date_fin):
+    if not date_debut and not date_fin:
+        return None
+    start = date_debut.strftime("%d/%m/%Y") if date_debut else "…"
+    end = date_fin.strftime("%d/%m/%Y") if date_fin else "…"
+    return f"Période : du {start} au {end}"
+
+
+def _add_period_caption(story, styles, label):
+    if label:
+        story.insert(1, Paragraph(escape(label), styles["TradeCareSmall"]))
+
+
 @router.get("/rapport-complet")
 def export_rapport_complet(
+    date_debut: datetime.date | None = Query(default=None),
+    date_fin: datetime.date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(
         check_role([RoleEnum.admin, RoleEnum.caissier, RoleEnum.comptable])
@@ -566,39 +604,74 @@ def export_rapport_complet(
     parent_user_id = actor_enterprise_id(current_user)
     company = company_owner(db, current_user)
     devise = company.devise or "FCFA"
+    period = _period_label(date_debut, date_fin)
     total_ventes = (
-        db.query(func.sum(CommandeVente.total_ttc))
-        .filter(CommandeVente.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(func.sum(CommandeVente.total_ttc)).filter(
+                CommandeVente.enterprise_id == parent_user_id
+            ),
+            CommandeVente.date_commande,
+            date_debut,
+            date_fin,
+        )
         .scalar()
         or 0
     )
     total_achats = (
-        db.query(func.sum(CommandeAchat.total_ttc))
-        .filter(CommandeAchat.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(func.sum(CommandeAchat.total_ttc)).filter(
+                CommandeAchat.enterprise_id == parent_user_id
+            ),
+            CommandeAchat.date_commande,
+            date_debut,
+            date_fin,
+        )
         .scalar()
         or 0
     )
     total_depenses = (
-        db.query(func.sum(Depense.montant))
-        .filter(Depense.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(func.sum(Depense.montant)).filter(
+                Depense.enterprise_id == parent_user_id
+            ),
+            Depense.date_depense,
+            date_debut,
+            date_fin,
+        )
         .scalar()
         or 0
     )
     ventes = (
-        db.query(CommandeVente)
-        .filter(CommandeVente.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(CommandeVente).filter(
+                CommandeVente.enterprise_id == parent_user_id
+            ),
+            CommandeVente.date_commande,
+            date_debut,
+            date_fin,
+        )
         .order_by(CommandeVente.date_commande.desc())
         .all()
     )
     achats = (
-        db.query(CommandeAchat)
-        .filter(CommandeAchat.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(CommandeAchat).filter(
+                CommandeAchat.enterprise_id == parent_user_id
+            ),
+            CommandeAchat.date_commande,
+            date_debut,
+            date_fin,
+        )
         .order_by(CommandeAchat.date_commande.desc())
         .all()
     )
     depenses = (
-        db.query(Depense)
-        .filter(Depense.enterprise_id == parent_user_id)
+        _apply_period(
+            db.query(Depense).filter(Depense.enterprise_id == parent_user_id),
+            Depense.date_depense,
+            date_debut,
+            date_fin,
+        )
         .order_by(Depense.date_depense.desc())
         .all()
     )
@@ -615,27 +688,46 @@ def export_rapport_complet(
         depenses,
         datetime.datetime.now(),
         company=company,
+        period_label=period,
     )
-    filename = f"rapport-financier-{datetime.datetime.now().strftime('%d-%m-%Y')}.pdf"
+    range_suffix = (
+        f"-{date_debut.isoformat() if date_debut else 'debut'}-"
+        f"{date_fin.isoformat() if date_fin else 'fin'}"
+        if period
+        else f"-{datetime.datetime.now().strftime('%d-%m-%Y')}"
+    )
+    filename = f"rapport-financier{range_suffix}.pdf"
     return _response(buffer, filename)
 
 
 @router.get("/rapport-depenses")
 def export_rapport_depenses(
+    date_debut: datetime.date | None = Query(default=None),
+    date_fin: datetime.date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
     parent_user_id = actor_enterprise_id(current_user)
     company = company_owner(db, current_user)
     devise = company.devise or "FCFA"
-    depenses = db.query(Depense).filter(Depense.enterprise_id == parent_user_id).order_by(Depense.date_depense.desc()).all()
+    depenses = _apply_period(
+        db.query(Depense).filter(Depense.enterprise_id == parent_user_id),
+        Depense.date_depense,
+        date_debut,
+        date_fin,
+    ).order_by(Depense.date_depense.desc()).all()
     buffer = BytesIO()
-    _build_expense_report(buffer, devise, depenses, company=company)
-    return _response(buffer, "rapport_depenses.pdf")
+    _build_expense_report(
+        buffer, devise, depenses, company=company,
+        period_label=_period_label(date_debut, date_fin),
+    )
+    return _response(buffer, f"rapport_depenses_{date_debut or 'debut'}_{date_fin or 'fin'}.pdf")
 
 
 @router.get("/rapport-ventes")
 def export_rapport_ventes(
+    date_debut: datetime.date | None = Query(default=None),
+    date_fin: datetime.date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
@@ -643,29 +735,47 @@ def export_rapport_ventes(
     company = company_owner(db, current_user)
     devise = company.devise or "FCFA"
     ventes = (
-        db.query(CommandeVente)
-        .filter(CommandeVente.enterprise_id == parent_user_id)
-        .filter(CommandeVente.statut.in_(["validée", "en_attente"]))
+        _apply_period(
+            db.query(CommandeVente)
+            .filter(CommandeVente.enterprise_id == parent_user_id)
+            .filter(CommandeVente.statut.in_(["validée", "en_attente"])),
+            CommandeVente.date_commande,
+            date_debut,
+            date_fin,
+        )
         .order_by(CommandeVente.date_commande.desc())
         .all()
     )
     buffer = BytesIO()
-    _build_sales_report(buffer, devise, ventes, company=company)
-    return _response(buffer, "rapport_ventes.pdf")
+    _build_sales_report(
+        buffer, devise, ventes, company=company,
+        period_label=_period_label(date_debut, date_fin),
+    )
+    return _response(buffer, f"rapport_ventes_{date_debut or 'debut'}_{date_fin or 'fin'}.pdf")
 
 
 @router.get("/rapport-achats")
 def export_rapport_achats(
+    date_debut: datetime.date | None = Query(default=None),
+    date_fin: datetime.date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
     parent_user_id = actor_enterprise_id(current_user)
     company = company_owner(db, current_user)
     devise = company.devise or "FCFA"
-    achats = db.query(CommandeAchat).filter(CommandeAchat.enterprise_id == parent_user_id).order_by(CommandeAchat.date_commande.desc()).all()
+    achats = _apply_period(
+        db.query(CommandeAchat).filter(CommandeAchat.enterprise_id == parent_user_id),
+        CommandeAchat.date_commande,
+        date_debut,
+        date_fin,
+    ).order_by(CommandeAchat.date_commande.desc()).all()
     buffer = BytesIO()
-    _build_purchase_report(buffer, devise, achats, company=company)
-    return _response(buffer, "rapport_achats.pdf")
+    _build_purchase_report(
+        buffer, devise, achats, company=company,
+        period_label=_period_label(date_debut, date_fin),
+    )
+    return _response(buffer, f"rapport_achats_{date_debut or 'debut'}_{date_fin or 'fin'}.pdf")
 
 
 @router.get("/etat-stock")
