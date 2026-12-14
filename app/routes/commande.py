@@ -19,6 +19,7 @@ from app.services.generate_facture_from_commande import generate_facture_from_co
 from app.services.traceability_service import create_generated_unit
 from app.services.unit_reassignment_service import (
     count_available_units,
+    product_has_tracked_units,
     sellable_product_quantity,
 )
 from app.schemas.commande_schema import (
@@ -183,12 +184,17 @@ def create_commande_vente(
 
     total_ht = 0
 
-    # Traite chaque ligne de commande
+    # Verrouillage dans un ordre stable pour les ventes simultanées.
+    products = db.query(Produit).filter(
+        Produit.id.in_({line.produit_id for line in data.lignes}),
+        enterprise_scope_filter(Produit, current_user),
+    ).order_by(Produit.id)
+    if data.statut == "en_attente":
+        products = products.with_for_update(of=Produit)
+    by_id = {p.id: p for p in products.all()}
+    low_stock = {}
     for ligne_data in data.lignes:
-        produit = db.query(Produit).filter(
-            Produit.id == ligne_data.produit_id,
-            enterprise_scope_filter(Produit, current_user),
-        ).first()
+        produit = by_id.get(ligne_data.produit_id)
 
         if not produit:
             raise HTTPException(status_code=404, detail=f"Produit introuvable pour l'ID {ligne_data.produit_id}")
@@ -230,18 +236,18 @@ def create_commande_vente(
                             "à la quantité vendue."
                         ),
                     )
-                print("codes reçus:", codes)
+                reserved = set()
                 for code in codes:
                     unite = db.query(UniteProduit).filter(
                         or_(
-                            UniteProduit.tracabilite == code,
-                            UniteProduit.code_barre == code,
+                            func.trim(UniteProduit.tracabilite) == code,
+                            func.trim(UniteProduit.code_barre) == code,
                         ),
                         UniteProduit.produit_id == produit.id,
                         UniteProduit.enterprise_id == enterprise_id,
                         func.lower(func.trim(func.coalesce(UniteProduit.statut, ""))) == "disponible"
                     ).with_for_update().first()
-                    if not unite:
+                    if not unite or unite.id in reserved:
                         raise HTTPException(
                             status_code=409,
                             detail=(
@@ -249,12 +255,18 @@ def create_commande_vente(
                                 "Elle est peut-être vendue, indisponible ou déjà en cours de vente."
                             ),
                         )
+                    reserved.add(unite.id)
                     unite.statut = "en cours"
                     unite.commande_vente_id = commande.id
                     unite.date_modification = datetime.utcnow()
 
             # Si aucun code QR n’est fourni, affecte automatiquement les unités disponibles
             else:
+                # Fiches historiques sans aucune unité : matérialiser le solde
+                # existant, jamais compléter une fiche déjà tracée.
+                if not product_has_tracked_units(db, produit):
+                    for _ in range(stock_available):
+                        create_generated_unit(db, produit_id=produit.id, enterprise_id=enterprise_id)
                 unites_dispo = db.query(UniteProduit).filter(
                     UniteProduit.produit_id == produit.id,
                     UniteProduit.enterprise_id == enterprise_id,
@@ -270,7 +282,13 @@ def create_commande_vente(
                     unite.date_modification = datetime.utcnow()
                     
             # 🔁 Mise à jour du stock disponible APRÈS modification des unités
+            db.flush()  # autoflush=False : inclure cette réservation dans le comptage.
             produit.quantite = count_available_units(db, produit.id, enterprise_id)
+            if produit.quantite < 3:
+                low_stock[produit.id] = dict(
+                    produit_id=produit.id, nom=produit.nom,
+                    image_url=produit.image_url, disponible=produit.quantite,
+                )
                 
             # 🧠 Création d'un enregistrement ClientProduit
             client_produit = ClientProduit(
@@ -375,6 +393,7 @@ def create_commande_vente(
     )
     return {
         "message": "Commande vente creee",
+        "low_stock": list(low_stock.values()),
         "commande_id": commande.id,
         "facture_id": facture.id,
         "facture": None,
