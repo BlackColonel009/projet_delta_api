@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 import json
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException as HTTPProtocolError
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,12 +15,13 @@ from app.models.model_news import News, NewsRead
 from app.utils.security import get_active_user, require_super_user
 
 router = APIRouter(prefix="/news", tags=["Trade Care news"])
+MESSAGE_LIMIT = 10_000
 
 
 class Change(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
-    fr: str = Field(min_length=1, max_length=600)
-    en: str = Field(default="", max_length=600)
+    fr: str = Field(min_length=1, max_length=MESSAGE_LIMIT)
+    en: str = Field(default="", max_length=MESSAGE_LIMIT)
     target: str = Field(default="", max_length=64, pattern=r"^[a-z_]*$")
 
 
@@ -51,6 +52,10 @@ def _item(row):
                 if row.published_at else None)
 
 
+def _translation_error(status, code, fr, en):
+    return HTTPException(status, {"code": "NEWS_" + code, "message": fr, "message_en": en})
+
+
 @router.post("/translate")
 def translate(data: Publication, user=Depends(require_super_user)):
     """LibreTranslate runs on the API host. Never send content to a client-supplied URL."""
@@ -60,7 +65,8 @@ def translate(data: Publication, user=Depends(require_super_user)):
     if not missing:
         return result
     if not settings.NEWS_TRANSLATION_PORT:
-        raise HTTPException(503, "Traduction locale non configurée. Complétez les champs anglais.")
+        raise _translation_error(503, "CONFIG", "Configurez NEWS_TRANSLATION_PORT dans l’API puis redémarrez-la.",
+                                 "Set NEWS_TRANSLATION_PORT in the API and restart it.")
     connection = HTTPConnection("127.0.0.1", settings.NEWS_TRANSLATION_PORT, timeout=25)
     try:
         connection.request("POST", "/translate", json.dumps({
@@ -69,8 +75,12 @@ def translate(data: Publication, user=Depends(require_super_user)):
         }), {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
-            raise ValueError()
+            raise _translation_error(502, "REFUSED",
+                f"LibreTranslate a refusé la demande (HTTP {response.status}). Vérifiez ses limites et les langues FR/EN.",
+                f"LibreTranslate rejected the request (HTTP {response.status}). Check its limits and FR/EN languages.")
         texts = json.loads(response.read())["translatedText"]
+        if isinstance(texts, str) and len(missing) == 1:
+            texts = [texts]
         if not isinstance(texts, list) or len(texts) != len(missing):
             raise ValueError()
         for (item, fr, en), text in zip(missing, texts):
@@ -78,8 +88,15 @@ def translate(data: Publication, user=Depends(require_super_user)):
                 raise ValueError()
             item[en] = text.strip()
         return result
-    except Exception as exc:
-        raise HTTPException(502, "Traduction indisponible. Complétez les champs anglais.") from exc
+    except TimeoutError as exc:
+        raise _translation_error(504, "TIMEOUT", "LibreTranslate n’a pas répondu dans les 25 secondes. Réessayez ou divisez le texte.",
+                                 "LibreTranslate timed out after 25 seconds. Retry or split the text.") from exc
+    except (OSError, HTTPProtocolError) as exc:
+        raise _translation_error(502, "CONNECTION", "LibreTranslate est inaccessible. Vérifiez le conteneur et le port configuré.",
+                                 "LibreTranslate is unreachable. Check the container and configured port.") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _translation_error(502, "RESPONSE", "Réponse de LibreTranslate incomplète ou invalide.",
+                                 "LibreTranslate returned an incomplete or invalid response.") from exc
     finally:
         connection.close()
 

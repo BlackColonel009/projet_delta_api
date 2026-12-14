@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -54,6 +55,33 @@ class NewsTests(unittest.TestCase):
             result = news.translate(article)
             self.assertEqual(result["title_en"], "Hello")
             self.assertEqual([x["en"] for x in result["changes"]], ["custom","new"])
+
+    def test_message_limits(self):
+        for size in (915, 10000):
+            entry = news.Change(fr="é" * size, en="A" * size)
+            self.assertEqual(len(entry.fr), size)
+        for field in ("fr", "en"):
+            with self.assertRaises(ValidationError):
+                news.Change(**{"fr": "Bonjour", field: "x" * 10001})
+
+    def test_translation_errors(self):
+        article = news.Publication(kind="announcement", title="Titre", title_en="Title",
+                                   changes=[{"fr": "a" * 915}])
+        with patch.object(news.settings, "NEWS_TRANSLATION_PORT", 5005), patch.object(news, "HTTPConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 429
+            with self.assertRaises(HTTPException) as err:
+                news.translate(article)
+            self.assertEqual(err.exception.detail["code"], "NEWS_REFUSED")
+            self.assertIn("429", err.exception.detail["message"])
+            response.status = 200
+            response.read.return_value = b'{"translatedText":"English"}'
+            self.assertEqual(news.translate(article)["changes"][0]["en"], "English")
+            for error, code in [(TimeoutError(), "NEWS_TIMEOUT"), (ConnectionRefusedError(), "NEWS_CONNECTION")]:
+                conn.return_value.request.side_effect = error
+                with self.assertRaises(HTTPException) as err:
+                    news.translate(article)
+                self.assertEqual(err.exception.detail["code"], code)
 
     def test_unique_version(self):
         self.post(kind="release", version="3.1.3")
