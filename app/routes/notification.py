@@ -39,8 +39,12 @@ def _can_manage_company_settings(current_user) -> bool:
     return str(getattr(current_user, "role", "")).strip().lower() == "admin"
 
 
-def _reminder_payload(owner: User) -> dict:
+def _reminder_payload(owner: User, actor) -> dict:
     return {
+        "preference_key": f"{owner.id}:{'owner' if actor.is_main_user else 'member'}:{actor.id}",
+        "weekdays": getattr(owner, "daily_report_weekdays", 127) or 127,
+        "vibrate": bool(getattr(owner, "daily_report_vibrate", False)),
+        "reset_revision": getattr(owner, "daily_report_reset_revision", 0) or 0,
         "enabled": bool(owner.daily_report_reminder_enabled),
         "hour": owner.daily_report_reminder_hour,
         "minute": owner.daily_report_reminder_minute,
@@ -152,7 +156,7 @@ def get_company_daily_reminder(
     current_user=Depends(All_required()),
 ):
     """Réglage commun lu par chaque appareil de la même entreprise."""
-    return _reminder_payload(_company_owner(db, current_user))
+    return _reminder_payload(_company_owner(db, current_user), current_user)
 
 
 @router.put("/daily-reminder", response_model=CompanyReminderOut)
@@ -171,13 +175,32 @@ def update_company_daily_reminder(
     owner.daily_report_reminder_enabled = data.enabled
     owner.daily_report_reminder_hour = data.hour
     owner.daily_report_reminder_minute = data.minute
+    if data.weekdays is not None:
+        owner.daily_report_weekdays = data.weekdays
+    if data.vibrate is not None:
+        owner.daily_report_vibrate = data.vibrate
     owner.daily_report_reminder_revision = (
         owner.daily_report_reminder_revision or 0
     ) + 1
     owner.daily_report_reminder_updated_at = datetime.utcnow()
     db.commit()
     db.refresh(owner)
-    return _reminder_payload(owner)
+    return _reminder_payload(owner, current_user)
+
+
+@router.put("/daily-reminder/reset", response_model=CompanyReminderOut)
+def reset_company_alarm(db: Session = Depends(get_db), current_user=Depends(All_required())):
+    """Revenir au planning commun sur tous les appareils à la prochaine synchro."""
+    if not _can_manage_company_settings(current_user):
+        raise HTTPException(status_code=403, detail="Réservé aux administrateurs.")
+    owner = _company_owner(db, current_user)
+    owner.daily_report_reminder_revision += 1
+    owner.daily_report_reset_revision = owner.daily_report_reminder_revision
+    owner.daily_report_alarm_sound_revision += 1
+    owner.daily_report_reminder_updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(owner)
+    return _reminder_payload(owner, current_user)
 
 
 @router.put("/daily-reminder/sound", response_model=CompanyReminderOut)
@@ -187,11 +210,11 @@ def update_company_alarm_sound(
     current_user=Depends(All_required()),
 ):
     """Applique une sonnerie à tous les appareils de l'entreprise."""
-    if not current_user.is_main_user:
+    if not _can_manage_company_settings(current_user):
         raise HTTPException(
             status_code=403,
             detail=(
-                "Seul le compte principal peut appliquer une sonnerie "
+                "Seul un administrateur peut appliquer une sonnerie "
                 "à toute l’entreprise."
             ),
         )
@@ -207,7 +230,7 @@ def update_company_alarm_sound(
     owner.daily_report_reminder_updated_at = datetime.utcnow()
     db.commit()
     db.refresh(owner)
-    return _reminder_payload(owner)
+    return _reminder_payload(owner, current_user)
 
 
 @router.post("/daily-reminder/test", response_model=dict)

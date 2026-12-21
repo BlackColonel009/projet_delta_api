@@ -35,6 +35,9 @@ class User(Base):
     daily_report_reminder_enabled = Column(Boolean, default=False, nullable=False)
     daily_report_reminder_hour = Column(Integer, default=18, nullable=False)
     daily_report_reminder_minute = Column(Integer, default=0, nullable=False)
+    daily_report_weekdays = Column(Integer, default=127, nullable=False)
+    daily_report_vibrate = Column(Boolean, default=False, nullable=False)
+    daily_report_reset_revision = Column(Integer, default=0, nullable=False)
     daily_report_reminder_revision = Column(Integer, default=0, nullable=False)
     daily_report_reminder_updated_at = Column(DateTime, nullable=True)
     daily_report_alarm_sound = Column(

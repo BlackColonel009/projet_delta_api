@@ -1,4 +1,5 @@
 import unittest
+import app.main  # Register all SQLAlchemy relationships for the alarm test.
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -52,6 +53,7 @@ class _FakeDb:
 def _owner():
     return SimpleNamespace(
         id=42,
+        active_enterprise_id=1,
         is_main_user=True,
         daily_report_reminder_enabled=False,
         daily_report_reminder_hour=18,
@@ -64,6 +66,33 @@ def _owner():
 
 
 class CompanyReminderTests(unittest.TestCase):
+    def test_alarm_reset_and_legacy_client(self):
+        from app.routes.notification import reset_company_alarm
+        from pydantic import ValidationError
+        owner = _owner()
+        db = _FakeDb(owner)
+        admin = SimpleNamespace(id=7, parent_user_id=42, is_main_user=False, role="admin")
+        member = SimpleNamespace(id=8, parent_user_id=42, is_main_user=False, role="commercial")
+        with self.assertRaises(ValidationError):
+            CompanyReminderUpdate(enabled=True, hour=18, minute=0, weekdays=0)
+        update_company_daily_reminder(CompanyReminderUpdate(
+            enabled=True, hour=16, minute=0, weekdays=31, vibrate=True), db, admin)
+        update_company_daily_reminder(CompanyReminderUpdate(
+            enabled=True, hour=17, minute=0), db, owner)
+        update_company_alarm_sound(CompanyAlarmSoundUpdate(sound_id="soft"), db, admin)
+        with self.assertRaises(HTTPException) as denied:
+            reset_company_alarm(db, member)
+        self.assertEqual(denied.exception.status_code, 403)
+        result = reset_company_alarm(db, admin)
+        self.assertEqual(result["weekdays"], 31)
+        self.assertTrue(result["vibrate"])
+        self.assertEqual(result["hour"], 17)
+        self.assertEqual(result["sound_id"], "soft")
+        self.assertEqual(result["reset_revision"], 4)
+        read = get_company_daily_reminder(db, member)
+        self.assertEqual(read["reset_revision"], result["reset_revision"])
+        self.assertNotEqual(read["preference_key"], result["preference_key"])
+
     def test_company_member_reads_owner_schedule(self):
         owner = _owner()
         subuser = SimpleNamespace(
@@ -155,14 +184,14 @@ class CompanyReminderTests(unittest.TestCase):
         self.assertEqual(result["revision"], 1)
         self.assertEqual(db.commits, 1)
 
-    def test_subuser_admin_cannot_apply_company_alarm_sound(self):
+    def test_non_admin_cannot_apply_company_alarm_sound(self):
         owner = _owner()
         db = _FakeDb(owner)
         admin = SimpleNamespace(
             id=8,
             is_main_user=False,
             parent_user_id=42,
-            role="admin",
+            role="commercial",
         )
 
         with self.assertRaises(HTTPException) as caught:

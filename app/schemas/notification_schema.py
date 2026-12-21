@@ -61,6 +61,9 @@ class CompanyReminderUpdate(BaseModel):
     enabled: bool
     hour: int = Field(ge=0, le=23)
     minute: int = Field(ge=0, le=59)
+    # ISO: bit 0 = lundi, bit 6 = dimanche. Les anciens clients omettent ces champs.
+    weekdays: int | None = Field(default=None, ge=1, le=127)
+    vibrate: bool | None = None
 
 
 AlarmSoundId = Literal["signature", "soft", "dynamic", "urgent", "digital"]
@@ -71,6 +74,8 @@ class CompanyAlarmSoundUpdate(BaseModel):
 
 
 class CompanyReminderOut(CompanyReminderUpdate):
+    preference_key: str
+    reset_revision: int = 0
     sound_id: AlarmSoundId = "signature"
     sound_revision: int = 0
     revision: int
