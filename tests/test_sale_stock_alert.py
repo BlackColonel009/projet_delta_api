@@ -10,6 +10,8 @@ import app.main
 from app.database import Base
 from app.models.model_user import User
 from app.models.model_categorie import Categorie
+from app.models.model_facture import Facture, LigneFacture
+from app.models.model_historique_general import Historique
 from app.routes import commande as sales
 from app.services.enterprise_service import create_owner_foundation
 
@@ -37,9 +39,8 @@ class SaleStockTests(unittest.TestCase):
         self.db.add(self.product)
         self.db.commit()
         for name, result in {
-            "enforce_invoice_quota": None, "log_action": None,
+            "enforce_invoice_quota": None,
             "resolve_subscription_access": SimpleNamespace(has_feature=lambda _: False),
-            "generate_facture_from_commande": SimpleNamespace(id=1),
         }.items():
             mock = patch.object(sales, name, return_value=result)
             mock.start()
@@ -63,8 +64,33 @@ class SaleStockTests(unittest.TestCase):
         self.assertEqual(self.sell(["A"])[0]["disponible"], 0)
         self.assertEqual(unit.statut, "en cours")
         self.assertEqual(self.product.quantite, 0)
+        invoice = self.db.query(Facture).one()
+        self.assertEqual(invoice.commande_id, unit.commande_vente_id)
+        self.assertEqual(invoice.lignes[0].produit_id, self.product.id)
         with self.assertRaises(HTTPException):
             self.sell()
+
+    def test_failure_after_invoice_flush_rolls_back_everything(self):
+        self.product.quantite = 1
+        unit = self.unit()
+        generate = sales.generate_facture_from_commande
+
+        def fail(*args, **kwargs):
+            generate(*args, **kwargs)
+            self.assertEqual(self.db.query(LigneFacture).count(), 1)
+            raise RuntimeError("invoice failure")
+
+        access = SimpleNamespace(has_feature=lambda _: True)
+        with patch.object(sales, "resolve_subscription_access", return_value=access), \
+                patch.object(sales, "generate_facture_from_commande", side_effect=fail), \
+                self.assertRaisesRegex(RuntimeError, "invoice failure"):
+            self.sell(["A"])
+        for model in (sales.CommandeVente, sales.LigneCommandeVente, Facture,
+                      LigneFacture, Historique, sales.ClientFollowup, sales.ClientProduit):
+            self.assertEqual(self.db.query(model).count(), 0, model.__name__)
+        self.assertEqual(self.product.quantite, 1)
+        self.assertIsNone(unit.commande_vente_id)
+        self.assertEqual(unit.statut, "disponible")
 
     def test_legacy_without_units(self):
         self.product.quantite = 1

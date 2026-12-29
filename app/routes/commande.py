@@ -152,6 +152,17 @@ def create_commande_vente(
     db: Session = Depends(get_db),
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier, RoleEnum.commercial, RoleEnum.gestionnaire_stock]))
 ):
+    try:
+        result = _prepare_sale(data, db, current_user)
+        # Seule validation de la vente : stock, suivi, historique et facture.
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _prepare_sale(data: CommandeVenteCreate, db: Session, current_user):
     # Détermine l'utilisateur principal (parent) s'il s'agit d'un sous-utilisateur
     parent_user_id = actor_owner_id(current_user)
     enterprise_id = actor_enterprise_id(current_user)
@@ -321,7 +332,7 @@ def create_commande_vente(
     commande.tva = taux_tva * total_ht if data.tva_appliquee else 0
     commande.total_ttc = total_ht + commande.tva
 
-    db.commit()
+    db.flush()
 
     date_achat = commande.date_commande or datetime.utcnow()
 
@@ -354,13 +365,13 @@ def create_commande_vente(
         )
 
         db.add(followup)
-        db.commit()
-        db.refresh(followup)
+        db.flush()
 
         log_action(
             db=db,
             current_user=current_user,
             action="Suivi client activé",
+            commit=False,
             type_entite="client_followup",
             entite_id=followup.id,
             details=f"Suivi {followup.type_followup} pour commande #{commande.id} du client {client.nom}"
@@ -374,6 +385,7 @@ def create_commande_vente(
         db=db,
         current_user=current_user,
         action="Bordereau de vente ou de Livrable Effectuer",
+        commit=False,
         type_entite="commande_vente",
         entite_id=commande.id,
         details=f"Commande #{commande.id} pour Client {client.nom} — Total TTC: {commande.total_ttc:.2f} {current_user.devise}"
@@ -390,6 +402,7 @@ def create_commande_vente(
         professional_invoice=can_use_professional_invoice,
         current_actor=current_user,
         official_date=data.invoice_date,
+        commit=False,
     )
     return {
         "message": "Commande vente creee",
