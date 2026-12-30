@@ -32,10 +32,11 @@ def create_fournisseur(
         enterprise_id=actor_enterprise_id(current_user),
     )
     db.add(fournisseur)
-    db.commit()
+    db.flush()
     db.refresh(fournisseur)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout fournisseur",
@@ -43,6 +44,7 @@ def create_fournisseur(
         entite_id=fournisseur.id,
         details=f"Fournisseur ajouté : {fournisseur.nom} ({fournisseur.telephone})"
     )
+    db.commit()
 
     
     return fournisseur
@@ -108,10 +110,11 @@ def update_fournisseur(
         raise HTTPException(status_code=404, detail="Fournisseur non trouvé")
     for key, value in data.dict().items():
         setattr(fournisseur, key, value)
-    db.commit()
+    db.flush()
     db.refresh(fournisseur)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Modification fournisseur",
@@ -119,6 +122,7 @@ def update_fournisseur(
         entite_id=fournisseur.id,
         details=f"Fournisseur modifié : {fournisseur.nom}"
     )
+    db.commit()
 
     
     return fournisseur
@@ -138,9 +142,10 @@ def delete_fournisseur(
     if not fournisseur:
         raise HTTPException(status_code=404, detail="Fournisseur non trouvé")
     db.delete(fournisseur)
-    db.commit()
-    
+    db.flush()
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression fournisseur",
@@ -148,6 +153,7 @@ def delete_fournisseur(
         entite_id=fournisseur.id,
         details=f"Fournisseur supprimé : {fournisseur.nom}"
     )
+    db.commit()
 
     
     return {"message": "Fournisseur supprimé avec succès"}

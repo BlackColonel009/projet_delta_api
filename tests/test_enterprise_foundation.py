@@ -331,17 +331,21 @@ class EnterpriseFoundationTests(unittest.TestCase):
             "ENTERPRISE_ASSIGNMENT_INVALID",
         )
 
-    def test_owner_creates_consignment_enterprise_type(self):
+    def test_owner_creates_laundry_instead_of_legacy_consignment(self):
         owner = self._owner("owner4@example.com", "Groupe Quatre")
         create_owner_foundation(self.db, owner)
         self.db.commit()
         owner.is_main_user = True
 
+        with self.assertRaises(HTTPException) as legacy:
+            create_annex(EnterpriseCreate(name="Ancienne consigne", enterprise_type="consigne"),
+                         current_user=owner, db=self.db)
+        self.assertEqual(legacy.exception.status_code, 422)
         annex = create_annex(
             EnterpriseCreate(
                 name="Agence Portuaire",
                 code="Agence Portuaire",
-                enterprise_type="consigne",
+                business_type="laundry",
                 timezone="Africa/Lome",
             ),
             current_user=owner,
@@ -349,12 +353,12 @@ class EnterpriseFoundationTests(unittest.TestCase):
         )
 
         self.assertFalse(annex.is_primary)
-        self.assertEqual(annex.enterprise_type, "consigne")
+        self.assertEqual(annex.business_type, "laundry")
         self.assertEqual(annex.code, "agence-portuaire")
         self.assertEqual(annex.map_order, 1)
         self.assertEqual(
             [profile.service_code for profile in annex.service_profiles],
-            ["consigne"],
+            ["laundry"],
         )
 
     def test_enterprise_creation_stops_at_subscription_quota(self):
@@ -421,7 +425,7 @@ class EnterpriseFoundationTests(unittest.TestCase):
         self.db.commit()
         owner.is_main_user = True
 
-        dashboard = get_group_dashboard(current_user=owner, db=self.db)
+        dashboard = get_group_dashboard(year=None, current_user=owner, db=self.db)
         self.assertEqual(dashboard["enterprise_count"], 1)
         self.assertEqual(dashboard["totals"]["stock_quantity"], 4)
         results = search_group_products(
@@ -453,7 +457,7 @@ class EnterpriseFoundationTests(unittest.TestCase):
         self.db.commit()
         owner.is_main_user = True
 
-        response = export_group_dashboard(current_user=owner, db=self.db)
+        response = export_group_dashboard(year=None, current_user=owner, db=self.db)
 
         self.assertEqual(response.media_type, "application/pdf")
         self.assertIn(

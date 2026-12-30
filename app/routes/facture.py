@@ -50,6 +50,8 @@ from app.services.invoice_line_snapshot_service import (
 import os
 from decimal import Decimal
 from app.services.invoice_adjustments import invoice_rate, invoice_totals, money
+from app.services.invoice_order_state import reopen_order
+from app.services.unit_reassignment_service import count_available_units
 
 router = APIRouter(prefix="/factures", tags=["Facturation"])
 
@@ -319,6 +321,8 @@ def add_custom_invoice_line(
         facture.statut = (
             "payée" if total_paid + 0.01 >= facture.total_ttc else "partielle"
         )
+        if facture.statut == "partielle":
+            reopen_order(db, facture)
 
     log_action(
         db,
@@ -696,19 +700,19 @@ def valider_unites_apres_paiement(
     facture = db.query(Facture).filter(
         Facture.id == facture_id,
         enterprise_scope_filter(Facture, current_user),
-    ).first()
+    ).with_for_update().first()
     if not facture or facture.statut != "payée":
         raise HTTPException(status_code=400, detail="Facture non payée")
 
-    for ligne in facture.commande.lignes:
-        for code in ligne.codes:
-            unite = db.query(UniteProduit).filter(
-                UniteProduit.tracabilite == code,
-                UniteProduit.statut == "en cours"
-            ).first()
-            if unite:
-                unite.statut = "vendu"
-                unite.date_modification = datetime.utcnow()
+    if facture.type != TypeFacture.vente or not facture.commande_id:
+        raise HTTPException(409, "Cette facture n’est pas liée à une vente.")
+    for unite in db.query(UniteProduit).filter(
+        UniteProduit.commande_vente_id == facture.commande_id,
+        UniteProduit.enterprise_id == facture.enterprise_id,
+        UniteProduit.statut == "en cours",
+    ).with_for_update().all():
+        unite.statut = "vendu"
+        unite.date_modification = datetime.utcnow()
     db.commit()
     return {"message": "Unités marquées comme vendues"}
 
@@ -726,7 +730,7 @@ def annuler_facture(
     facture = db.query(Facture).filter(
         Facture.id == facture_id,
         enterprise_scope_filter(Facture, current_user),
-    ).first()
+    ).with_for_update().first()
     if not facture:
         raise HTTPException(status_code=404, detail="Facture non trouvée")
 
@@ -752,7 +756,7 @@ def annuler_facture(
             UniteProduit.commande_vente_id == commande.id,
             UniteProduit.enterprise_id == facture.enterprise_id,
             UniteProduit.statut.in_(["en cours", "vendu"])
-        ).all()
+        ).with_for_update().all()
 
         affected_product_ids = {unite.produit_id for unite in unites}
         for unite in unites:
@@ -761,16 +765,13 @@ def annuler_facture(
             unite.date_modification = datetime.utcnow()
 
         db.flush()
-        for produit_id in affected_product_ids:
+        for produit_id in sorted(affected_product_ids):
             produit = db.query(Produit).filter(
                 Produit.id == produit_id,
                 Produit.enterprise_id == facture.enterprise_id,
-            ).first()
+            ).with_for_update().first()
             if produit:
-                produit.quantite = db.query(UniteProduit).filter(
-                    UniteProduit.produit_id == produit_id,
-                    UniteProduit.statut == "disponible",
-                ).count()
+                produit.quantite = count_available_units(db, produit_id, facture.enterprise_id)
 
         # ----------------------------------------------
         # Suppression automatique des suivis liés à cette commande annulée
@@ -820,16 +821,13 @@ def annuler_facture(
             db.delete(unite)
 
         db.flush()
-        for produit_id in affected_product_ids:
+        for produit_id in sorted(affected_product_ids):
             produit = db.query(Produit).filter(
                 Produit.id == produit_id,
                 Produit.enterprise_id == facture.enterprise_id,
-            ).first()
+            ).with_for_update().first()
             if produit:
-                produit.quantite = db.query(UniteProduit).filter(
-                    UniteProduit.produit_id == produit_id,
-                    UniteProduit.statut == "disponible",
-                ).count()
+                produit.quantite = count_available_units(db, produit_id, facture.enterprise_id)
 
     else:
         raise HTTPException(status_code=400, detail="Type de facture non pris en charge")
@@ -840,16 +838,17 @@ def annuler_facture(
     client_produits = db.query(ClientProduit).filter(
         ClientProduit.commande_id == facture.commande_id,
         ClientProduit.enterprise_id == facture.enterprise_id,
-    ).all()
+    ).all() if facture.type == TypeFacture.vente and facture.commande_id else []
 
     for cp in client_produits:
         cp.note = "rejeté"
         cp.date_modification = datetime.utcnow()
 
-    db.commit()
+    db.flush()
 
     # 📝 Log global
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Facture annulée",
@@ -857,8 +856,9 @@ def annuler_facture(
         entite_id=facture.id,
         details=f"Facture #{facture.id} annulée (type : {facture.type.value})"
     )
+    db.commit()
 
-    return {"message": f"Facture #{facture.id} annulée avec succès."}
+    return {"message": f"Facture #{facture_id} annulée avec succès."}
 
 @router.post("/facture-rapide/{depot_id}", response_model=FactureDepotOut)
 def create_quick_facture_from_depot(

@@ -49,6 +49,9 @@ class _FakeDb:
     def commit(self):
         self.commits += 1
 
+    def flush(self):
+        pass
+
     def add(self, value):
         self.added.append(value)
 
@@ -198,6 +201,7 @@ class RapportTests(unittest.TestCase):
         self.assertIsNotNone(report.date_modification)
         self.assertEqual(db.commits, 1)
         history_log.assert_called_once()
+        self.assertFalse(history_log.call_args.kwargs["commit"])
         details = history_log.call_args.kwargs["details"]
         self.assertIn("Ancien contenu", details)
         self.assertIn("Nouveau contenu", details)

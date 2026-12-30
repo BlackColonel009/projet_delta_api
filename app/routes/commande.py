@@ -198,6 +198,7 @@ def _prepare_sale(data: CommandeVenteCreate, db: Session, current_user):
     # Verrouillage dans un ordre stable pour les ventes simultanées.
     products = db.query(Produit).filter(
         Produit.id.in_({line.produit_id for line in data.lignes}),
+        Produit.date_suppression.is_(None),
         enterprise_scope_filter(Produit, current_user),
     ).order_by(Produit.id)
     if data.statut == "en_attente":

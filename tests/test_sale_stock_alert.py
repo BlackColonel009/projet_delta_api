@@ -1,3 +1,8 @@
+import asyncio
+from contextlib import chdir
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,6 +17,10 @@ from app.models.model_user import User
 from app.models.model_categorie import Categorie
 from app.models.model_facture import Facture, LigneFacture
 from app.models.model_historique_general import Historique
+from app.models.model_paiement import Paiement
+from app.routes import facture, paiement, produit, unite_produit
+from app.schemas.paiement_schema import PaiementCreate
+from app.services.media_transaction import commit_image
 from app.routes import commande as sales
 from app.services.enterprise_service import create_owner_foundation
 
@@ -97,6 +106,103 @@ class SaleStockTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.sell()[0]["disponible"], 0)
         self.assertEqual(self.product.quantite, 0)
+
+    def pay(self, amount):
+        invoice = self.db.query(Facture).one()
+        data = PaiementCreate(facture_id=invoice.id, montant=amount)
+        return asyncio.run(paiement.create_paiement(data, self.db, self.actor))
+
+    def test_partial_reopening_reserves_unit_and_cancellation_releases_once(self):
+        unit = self.unit()
+        self.sell()
+        self.pay(1)
+        self.pay(1)
+        self.assertEqual(unit.statut, "vendu")
+        invoice = self.db.query(Facture).one()
+        paiement.delete_paiement(self.db.query(Paiement).first().id, self.db, self.actor)
+        self.assertEqual(invoice.statut, "partielle")
+        self.assertEqual(invoice.commande.statut, "en_attente")
+        self.assertEqual(unit.statut, "en cours")
+        self.assertEqual(self.product.quantite, 0)
+        paiement.delete_paiement(self.db.query(Paiement).one().id, self.db, self.actor)
+        facture.annuler_facture(invoice.id, self.db, self.actor)
+        self.assertIsNone(unit.commande_vente_id)
+        self.assertEqual(self.product.quantite, 1)
+        with self.assertRaises(HTTPException):
+            facture.annuler_facture(invoice.id, self.db, self.actor)
+
+    def test_payment_and_cancellation_do_not_commit_before_log(self):
+        unit = self.unit()
+        self.sell()
+        invoice = self.db.query(Facture).one()
+        for module, operation in (
+            (paiement, lambda: self.pay(2)),
+            (facture, lambda: facture.annuler_facture(invoice.id, self.db, self.actor)),
+        ):
+            with patch.object(module, "log_action", side_effect=RuntimeError("log failed")), \
+                    self.assertRaisesRegex(RuntimeError, "log failed"):
+                operation()
+            self.db.rollback()
+            self.assertEqual(self.db.query(Paiement).count(), 0)
+            self.assertEqual(invoice.statut, "en attente")
+            self.assertEqual(invoice.commande.statut, "en_attente")
+            self.assertEqual(unit.statut, "en cours")
+            self.assertEqual(self.product.quantite, 0)
+
+    def test_unit_removal_rolls_back_with_counter(self):
+        self.product.quantite = 1
+        unit = self.unit()
+        with patch.object(unite_produit, "log_action", side_effect=RuntimeError("log failed")), \
+                self.assertRaisesRegex(RuntimeError, "log failed"):
+            unite_produit.delete_unite_produit(unit.id, self.db, self.actor)
+        self.db.rollback()
+        self.assertEqual(unit.statut, "disponible")
+        self.assertEqual(self.product.quantite, 1)
+
+    def test_failed_image_replacement_keeps_original_and_shared_images(self):
+        with TemporaryDirectory() as directory, chdir(directory):
+            old = Path("upload/produits/original.png")
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"original")
+            self.product.image_url = "/static/produits/original.png"
+            self.db.commit()
+            def replace():
+                upload = SimpleNamespace(filename="photo.png", file=BytesIO(b"replacement"))
+                return commit_image(self.db, self.product, "produits", upload)
+
+            with patch.object(self.db, "commit", side_effect=RuntimeError("failed")), \
+                    self.assertRaises(RuntimeError):
+                replace()
+            self.assertEqual(list(old.parent.iterdir()), [old])
+            self.assertEqual(self.product.image_url, "/static/produits/original.png")
+            copy = sales.Produit(nom="Copie", prix_achat=1, prix_vente=2, quantite=0,
+                categorie_id=self.product.categorie_id, user_id=self.actor.id,
+                enterprise_id=self.product.enterprise_id, image_url=self.product.image_url)
+            self.db.add(copy)
+            self.db.commit()
+            url = replace()
+            self.assertEqual(old.read_bytes(), b"original")
+            self.assertEqual(self.product.image_url, url)
+            self.assertEqual((old.parent / Path(url).name).read_bytes(), b"replacement")
+
+    def test_protected_product_and_legacy_validation(self):
+        unit = self.unit()
+        self.sell()
+        for state in ("en cours", "vendu"):
+            self.assertEqual(unit.statut, state)
+            with self.assertRaises(HTTPException) as denied:
+                produit.delete_produit(self.product.id, self.db, self.actor)
+            self.assertEqual(denied.exception.status_code, 409)
+            self.db.rollback()
+            if state == "en cours":
+                self.pay(2)
+        invoice = self.db.query(Facture).one()
+        unit.statut = "en cours"
+        self.db.commit()
+        other = self.unit("B", status="en cours")
+        facture.valider_unites_apres_paiement(invoice.id, self.db, self.actor)
+        self.assertEqual(unit.statut, "vendu")
+        self.assertEqual(other.statut, "en cours")
 
     def test_threshold_and_grouping(self):
         for code in "ABCD":

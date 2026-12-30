@@ -15,6 +15,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 from fastapi.responses import StreamingResponse
 from app.utils.logger import log_action
+from app.services.media_transaction import commit_image
 from app.utils.permissions import All_required, check_role
 from app.utils.security import get_current_user
 from app.models.model_user import User
@@ -344,9 +345,8 @@ def create_produit(
                 for previous_product_id in previous_product_ids:
                     refresh_available_product_quantity(db, previous_product_id)
                 
-                db.refresh(produit)
-
                 log_action(
+                    commit=False,
                     db=db,
                     current_user=current_user,
                     action="Ajout produit avec codes-barres",
@@ -370,6 +370,7 @@ def create_produit(
             db.flush()
 
             log_action(
+                commit=False,
                 db=db,
                 current_user=current_user,
                 action="Ajout produit avec QR auto",
@@ -413,6 +414,7 @@ def create_produit(
                 )
 
             log_action(
+                commit=False,
                 db=db,
                 current_user=current_user,
                 action="Clonage d'une fiche produit",
@@ -424,8 +426,9 @@ def create_produit(
                 ),
             )
 
+        new_id = produit.id
         db.commit()
-        return {"message": "Produit créé avec succès", "produit_id": produit.id}
+        return {"message": "Produit créé avec succès", "produit_id": new_id}
 
     except HTTPException:
         db.rollback()
@@ -1035,22 +1038,6 @@ def update_produit(
     ).first():
         raise HTTPException(status_code=400, detail="Fournisseur non disponible dans cette entreprise")
 
-    # 📷 Mise à jour de l'image si fournie
-    if image:
-        if produit.image_url:
-            old_path = produit.image_url.replace("/static", "upload")
-            old_abs_path = os.path.join(os.getcwd(), old_path)
-            if os.path.exists(old_abs_path):
-                os.remove(old_abs_path)
-
-        ext = image.filename.split(".")[-1]
-        image_filename = f"{datetime.utcnow().timestamp()}.{ext}"
-        upload_dir = os.path.join(os.getcwd(), "upload", "produits")
-        image_path = os.path.join(upload_dir, image_filename)
-        with open(image_path, "wb") as buffer:
-            shutil.copyfileobj(image.file, buffer)
-        produit.image_url = f"/static/produits/{image_filename}"
-
     # 📝 Mise à jour des champs
     produit.nom = nom
     produit.categorie_id = categorie_id
@@ -1173,9 +1160,10 @@ def update_produit(
     if produit.a_des_barcodes or has_tracked_units:
         produit.quantite = count_available_units(db, produit.id, enterprise_id)
 
-    db.commit()
+    db.flush()
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Modification Produit",
@@ -1183,13 +1171,18 @@ def update_produit(
         entite_id=produit.id,
         details=f"Produit de nom: {produit.nom} mis à jour (avec ou sans image)"
     )
+    quantity = produit.quantite
+    if image:
+        commit_image(db, produit, "produits", image)
+    else:
+        db.commit()
 
     return {
         "message": "Produit modifié avec succès.",
         "added_count": len(added_codes),
         "added_codes": added_codes,
         "already_linked": already_linked_codes,
-        "quantity": produit.quantite,
+        "quantity": quantity,
     }
 
 # ❌ Suppression logique d'un produit
@@ -1213,14 +1206,21 @@ def delete_produit(
     # 🧼 Suppression logique du produit
     from app.services.assembly_service import ensure_product_not_assembled
     ensure_product_not_assembled(db, produit.id, actor_enterprise_id(current_user), current_user)
+    if db.query(UniteProduit.id).filter(
+        UniteProduit.produit_id == produit.id,
+        or_(UniteProduit.commande_vente_id.isnot(None),
+            ~func.lower(func.trim(func.coalesce(UniteProduit.statut, ""))).in_(["disponible", "indisponible"])),
+    ).first():
+        raise HTTPException(409, "Cette fiche contient des unités vendues ou engagées. Suppression impossible.")
     produit.date_suppression = datetime.utcnow()
 
     # 🗑 Suppression physique des unités associées
     db.query(UniteProduit).filter(UniteProduit.produit_id == produit.id).delete()
 
-    db.commit()
+    db.flush()
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression Produit + Unités",
@@ -1228,6 +1228,7 @@ def delete_produit(
         entite_id=produit.id,
         details=f"Produit {produit.nom} supprimé logiquement, unités supprimées définitivement"
     )
+    db.commit()
 
     return {"message": "Produit supprimé et unités effacées"}
 

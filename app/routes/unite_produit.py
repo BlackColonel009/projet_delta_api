@@ -145,9 +145,10 @@ def add_unites_to_produit(
     for previous_product_id in previous_product_ids:
         refresh_available_product_quantity(db, previous_product_id)
     produit.quantite = count_available_units(db, produit.id, enterprise_id)
-    db.commit()
+    db.flush()
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout unités",
@@ -159,6 +160,7 @@ def add_unites_to_produit(
             f"pour produit {produit.nom}. {len(moved)} unité(s) réaffectée(s)."
         )
     )
+    db.commit()
 
     return {"message": "Unités ajoutées avec succès", "tracabilites": created}
 
@@ -388,6 +390,19 @@ def cleanup_company_stock(
                 )
                 product.date_modification = datetime.utcnow()
 
+        log_action(
+            db=db,
+            current_user=current_user,
+            action="Nettoyage définitif du stock",
+            type_entite="unite_produit",
+            entite_id=None,
+            details=(
+                f"{deleted_count} unités supprimées définitivement "
+                f"({available_count} disponibles, {unavailable_count} indisponibles). "
+                "Les unités vendues et en cours ont été conservées."
+            ),
+            commit=False,
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -396,18 +411,6 @@ def cleanup_company_stock(
             detail="Le stock n'a pas pu être vidé. Aucune suppression partielle n'a été conservée.",
         )
 
-    log_action(
-        db=db,
-        current_user=current_user,
-        action="Nettoyage définitif du stock",
-        type_entite="unite_produit",
-        entite_id=None,
-        details=(
-            f"{deleted_count} unités supprimées définitivement "
-            f"({available_count} disponibles, {unavailable_count} indisponibles). "
-            "Les unités vendues et en cours ont été conservées."
-        ),
-    )
     return {
         "message": "Le stock disponible et indisponible a été vidé.",
         "deleted_count": int(deleted_count),
@@ -455,7 +458,7 @@ def delete_unite_produit(
     # Supprimer l'unité
     unite.statut = "indisponible"
     unite.date_modification = datetime.utcnow()
-    db.commit()
+    db.flush()
 
     # 🔁 Recalculer la quantité restante
     quantite_restante = count_available_units(
@@ -464,10 +467,11 @@ def delete_unite_produit(
 
     # Mettre à jour le champ produit.quantite
     produit.quantite = quantite_restante
-    db.commit()
+    db.flush()
 
     # Logger
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression unité",
@@ -475,6 +479,7 @@ def delete_unite_produit(
         entite_id=unite.id,
         details=f"Unité QR supprimée : {unite.tracabilite} (produit {produit.nom}) quantité restante: {produit.quantite}"
     )
+    db.commit()
 
     return {
         "message": f"Unité supprimée : {unite.tracabilite}",
@@ -610,9 +615,10 @@ def lier_barcodes_a_produit(
     produit.a_des_barcodes = True
     produit.quantite = count_available_units(db, produit_id, enterprise_id)
     produit.date_modification = now
-    db.commit()
+    db.flush()
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout de codes-barres",
@@ -623,6 +629,7 @@ def lier_barcodes_a_produit(
             f"{len(moved)} unité(s) indisponible(s) déplacée(s) vers cette fiche."
         ),
     )
+    db.commit()
 
     return {
         "message": f"{len(added)} nouvelles unités ajoutées au produit {produit.nom}",

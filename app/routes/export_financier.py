@@ -25,6 +25,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.services.report_design import ReportDesign, company_owner, money
+from app.services.customer_report import Activity, Contact, Sorting, customer_pdf
 from app.database import get_db
 from app.models.model_commande import CommandeAchat, CommandeVente
 from app.models.model_depense import Depense
@@ -34,7 +35,11 @@ from app.schemas.user_schema import RoleEnum
 from app.utils.permissions import check_role
 from app.services.enterprise_service import actor_enterprise_id
 
+from app.routes.admin_exports import router as admin_exports
+from app.services.admin_reports import AdminReports
+
 router = APIRouter(prefix="/export", tags=["Exports Financiers"])
+router.include_router(admin_exports)
 
 PRIMARY = colors.HexColor("#7A2CBF")
 PRIMARY_DARK = colors.HexColor("#54206F")
@@ -45,6 +50,14 @@ BORDER = colors.HexColor("#E4DCE8")
 ROW_ALT = colors.HexColor("#FAF8FB")
 DANGER_SOFT = colors.HexColor("#FFE4E6")
 DANGER = colors.HexColor("#A72836")
+
+
+def _active_brand(db, actor, start=None, end=None):
+    if not getattr(actor, "enterprise_group_id", None):
+        return company_owner(db, actor)
+    company = AdminReports(db, actor).company
+    company.report_period = _period_label(start, end) or "Tout l’historique"
+    return company
 
 
 class BrandedReportDocument(SimpleDocTemplate):
@@ -58,7 +71,7 @@ class BrandedReportDocument(SimpleDocTemplate):
             first_break = next((i for i, item in enumerate(story) if isinstance(item, PageBreak)), -1)
             if first_break >= 0:
                 story = story[first_break + 1:]
-        story = self.design.cover(title, 'Situation à la date de génération') + story
+        story = self.design.cover(title, getattr(self.design.company, 'report_period', 'Situation à la date de génération')) + story
         for item in story:
             if isinstance(item, Table):
                 item.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), self.design.dark)]))
@@ -602,13 +615,13 @@ def export_rapport_complet(
     ),
 ):
     parent_user_id = actor_enterprise_id(current_user)
-    company = company_owner(db, current_user)
+    company = _active_brand(db, current_user, date_debut, date_fin)
     devise = company.devise or "FCFA"
     period = _period_label(date_debut, date_fin)
     total_ventes = (
         _apply_period(
             db.query(func.sum(CommandeVente.total_ttc)).filter(
-                CommandeVente.enterprise_id == parent_user_id
+                CommandeVente.enterprise_id == parent_user_id, CommandeVente.statut.in_(["validée", "en_attente"])
             ),
             CommandeVente.date_commande,
             date_debut,
@@ -620,7 +633,7 @@ def export_rapport_complet(
     total_achats = (
         _apply_period(
             db.query(func.sum(CommandeAchat.total_ttc)).filter(
-                CommandeAchat.enterprise_id == parent_user_id
+                CommandeAchat.enterprise_id == parent_user_id, CommandeAchat.statut.in_(["validée", "en_attente"])
             ),
             CommandeAchat.date_commande,
             date_debut,
@@ -644,7 +657,7 @@ def export_rapport_complet(
     ventes = (
         _apply_period(
             db.query(CommandeVente).filter(
-                CommandeVente.enterprise_id == parent_user_id
+                CommandeVente.enterprise_id == parent_user_id, CommandeVente.statut.in_(["validée", "en_attente"])
             ),
             CommandeVente.date_commande,
             date_debut,
@@ -656,7 +669,7 @@ def export_rapport_complet(
     achats = (
         _apply_period(
             db.query(CommandeAchat).filter(
-                CommandeAchat.enterprise_id == parent_user_id
+                CommandeAchat.enterprise_id == parent_user_id, CommandeAchat.statut.in_(["validée", "en_attente"])
             ),
             CommandeAchat.date_commande,
             date_debut,
@@ -708,7 +721,7 @@ def export_rapport_depenses(
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
     parent_user_id = actor_enterprise_id(current_user)
-    company = company_owner(db, current_user)
+    company = _active_brand(db, current_user, date_debut, date_fin)
     devise = company.devise or "FCFA"
     depenses = _apply_period(
         db.query(Depense).filter(Depense.enterprise_id == parent_user_id),
@@ -724,6 +737,21 @@ def export_rapport_depenses(
     return _response(buffer, f"rapport_depenses_{date_debut or 'debut'}_{date_fin or 'fin'}.pdf")
 
 
+@router.get("/rapport-clients")
+def export_rapport_clients(
+    date_debut: datetime.date | None = None,
+    date_fin: datetime.date | None = None,
+    activite: Activity = "all",
+    contact: Contact = "all",
+    tri: Sorting = "name",
+    nouveaux: bool = False,
+    db: Session = Depends(get_db),
+    current_user=Depends(check_role([RoleEnum.admin, RoleEnum.directeur])),
+):
+    buffer = customer_pdf(db, current_user, date_debut, date_fin, activite, contact, tri, nouveaux)
+    return _response(buffer, f"rapport_clients_{activite}_{date_debut or 'debut'}_{date_fin or 'fin'}.pdf")
+
+
 @router.get("/rapport-ventes")
 def export_rapport_ventes(
     date_debut: datetime.date | None = Query(default=None),
@@ -732,13 +760,12 @@ def export_rapport_ventes(
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
     parent_user_id = actor_enterprise_id(current_user)
-    company = company_owner(db, current_user)
+    company = _active_brand(db, current_user, date_debut, date_fin)
     devise = company.devise or "FCFA"
     ventes = (
         _apply_period(
             db.query(CommandeVente)
-            .filter(CommandeVente.enterprise_id == parent_user_id)
-            .filter(CommandeVente.statut.in_(["validée", "en_attente"])),
+            .filter(CommandeVente.enterprise_id == parent_user_id, CommandeVente.statut.in_(["validée", "en_attente"])),
             CommandeVente.date_commande,
             date_debut,
             date_fin,
@@ -762,10 +789,10 @@ def export_rapport_achats(
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier])),
 ):
     parent_user_id = actor_enterprise_id(current_user)
-    company = company_owner(db, current_user)
+    company = _active_brand(db, current_user, date_debut, date_fin)
     devise = company.devise or "FCFA"
     achats = _apply_period(
-        db.query(CommandeAchat).filter(CommandeAchat.enterprise_id == parent_user_id),
+        db.query(CommandeAchat).filter(CommandeAchat.enterprise_id == parent_user_id, CommandeAchat.statut.in_(["validée", "en_attente"])),
         CommandeAchat.date_commande,
         date_debut,
         date_fin,
@@ -785,7 +812,9 @@ def export_etat_stock(
 ):
     parent_user_id = actor_enterprise_id(current_user)
     parent_user = getattr(current_user, "parent_user", None)
-    company = company_owner(db, current_user)
+    company = _active_brand(db, current_user)
+    if hasattr(company, "report_period"):
+        company.report_period = "Situation à la date de génération"
     devise = company.devise or "FCFA"
     produits = (
         db.query(Produit)

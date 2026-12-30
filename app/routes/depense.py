@@ -31,10 +31,11 @@ def create_depense(
         enterprise_id=actor_enterprise_id(current_user),
     )
     db.add(depense)
-    db.commit()
+    db.flush()
     db.refresh(depense)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout dépense",
@@ -42,6 +43,7 @@ def create_depense(
         entite_id=depense.id,
         details=f"{depense.categorie}  ({depense.montant:.2f} €)"
     )
+    db.commit()
 
     
     return depense
@@ -88,9 +90,10 @@ def delete_depense(
     if not depense:
         raise HTTPException(status_code=404, detail="Dépense non trouvée")
     db.delete(depense)
-    db.commit()
-    
+    db.flush()
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression dépense",
@@ -98,6 +101,7 @@ def delete_depense(
         entite_id=depense.id,
         details=f"Dépense supprimée : {depense.libelle} ({depense.montant:.2f}€)"
     )
+    db.commit()
 
     
     return {"message": "Dépense supprimée avec succès"}

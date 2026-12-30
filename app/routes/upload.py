@@ -1,4 +1,4 @@
-import uuid
+from app.services.media_transaction import commit_image
 from fastapi import File, HTTPException, UploadFile, Depends
 from app.utils.security import get_current_user
 from sqlalchemy.orm import Session
@@ -26,21 +26,8 @@ def upload_avatar_for_user(
     """
     📤 Upload d'un avatar pour utilisateur principal + mise à jour automatique du champ avatar_url
     """
-    from uuid import uuid4
-    import os, shutil
-
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid4()}.{ext}"
-    path = os.path.join("upload", "avatars", filename)
-
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    url = f"/static/avatars/{filename}"
-    current_user.avatar_url = url
-    db.commit()
-    
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Upload avatar",
@@ -48,6 +35,7 @@ def upload_avatar_for_user(
         entite_id=current_user.id,
         details="Avatar utilisateur principal mis à jour"
     )
+    url = commit_image(db, current_user, "avatars", file, attribute="avatar_url")
 
 
     return {"avatar_url": url, "message": "Avatar uploaded and linked successfully."}
@@ -62,21 +50,8 @@ def upload_avatar_for_subuser(
     """
     📤 Upload d'un avatar pour sub-user + mise à jour automatique du champ avatar_url
     """
-    from uuid import uuid4
-    import os, shutil
-
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid4()}.{ext}"
-    path = os.path.join("upload", "avatars", filename)
-
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    url = f"/static/avatars/{filename}"
-    current_sub.avatar_url = url
-    db.commit()
-
     log_action(
+        commit=False,
         db=db,
         current_user=current_sub,
         action="Upload avatar",
@@ -84,6 +59,7 @@ def upload_avatar_for_subuser(
         entite_id=current_sub.id,
         details="Avatar sub-user mis à jour"
     )
+    url = commit_image(db, current_sub, "avatars", file, attribute="avatar_url")
 
     
     return {"avatar_url": url, "message": "Avatar uploaded and linked successfully."}
@@ -104,21 +80,15 @@ def get_avatar_subuser(
     return {"avatar_url": current_sub.avatar_url}
 
 @router.delete("/delete/avatar", tags=["Fichiers"])
-def delete_avatar_file(current_user: User = Depends(get_current_user)):
+def delete_avatar_file(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     🧽 Supprimer le fichier avatar actuel de l'utilisateur (si défini)
     """
     if not current_user.avatar_url:
         raise HTTPException(status_code=404, detail="Aucun avatar défini.")
 
-    path = current_user.avatar_url.replace("/static", "upload")
-    if os.path.exists(path):
-        os.remove(path)
-    current_user.avatar_url = None
-    db = next(get_db())
-    db.commit()
-    
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression avatar",
@@ -126,6 +96,7 @@ def delete_avatar_file(current_user: User = Depends(get_current_user)):
         entite_id=current_user.id,
         details="Avatar utilisateur principal supprimé"
     )
+    commit_image(db, current_user, "avatars", attribute="avatar_url")
 
     
     return {"message": "Avatar supprimé avec succès."}
@@ -167,12 +138,7 @@ def delete_logo_entreprise(
     if not current_user.logo_entreprise:
         raise HTTPException(status_code=404, detail="Aucun logo défini")
 
-    path = current_user.logo_entreprise.replace("/static", "upload")
-    if os.path.exists(path):
-        os.remove(path)
-
-    current_user.logo_entreprise = None
-    db.commit()
+    commit_image(db, current_user, "logos", attribute="logo_entreprise")
     return {"message": "Logo supprimé"}
 
 # ******************************************tuto

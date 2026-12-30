@@ -135,10 +135,11 @@ def create_rapport(
     )
 
     db.add(rapport)
-    db.commit()
+    db.flush()
     db.refresh(rapport)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout Rapport",
@@ -146,6 +147,7 @@ def create_rapport(
         entite_id=rapport.id,
         details=f"{rapport.contenu})"
     )
+    db.commit()
 
     return {
         "id": rapport.id,
@@ -206,10 +208,11 @@ def create_rapport_sub(
     )
 
     db.add(rapport)
-    db.commit()
+    db.flush()
     db.refresh(rapport)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout Rapport",
@@ -217,6 +220,7 @@ def create_rapport_sub(
         entite_id=rapport.id,
         details=f"{rapport.contenu})"
     )
+    db.commit()
     
     return {
         "id": rapport.id,
@@ -521,10 +525,11 @@ def update_rapport(
         _automatic_report_config(enterprise)["list_style"],
     )
     rapport.date_modification = datetime.utcnow()
-    db.commit()
+    db.flush()
     db.refresh(rapport)
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Modification Rapport",
@@ -535,6 +540,7 @@ def update_rapport(
             f"Ancien contenu : {previous_content} | Nouveau contenu : {rapport.contenu}"
         ),
     )
+    db.commit()
 
     author = rapport.sub_user if rapport.sub_user_id else rapport.user
     return {

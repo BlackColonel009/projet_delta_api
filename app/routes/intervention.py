@@ -55,10 +55,11 @@ def create_intervention(
     intervention.produits = produits
 
     db.add(intervention)
-    db.commit()
+    db.flush()
     db.refresh(intervention)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout intervention",
@@ -66,6 +67,7 @@ def create_intervention(
         entite_id=intervention.id,
         details=f"Intervention pour client {intervention.client_id} par employé {intervention.user_id} — {intervention.statut}"
     )
+    db.commit()
 
 
     return InterventionOut(
@@ -132,10 +134,11 @@ def update_intervention(
     
     facturation = intervention.commentaire_ex  # pour le mail
     
-    db.commit()
+    db.flush()
     db.refresh(intervention)
 
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Mise à jour intervention",
@@ -143,6 +146,7 @@ def update_intervention(
         entite_id=intervention.id,
         details=f"Intervention #{intervention.id} mise à jour"
     )
+    db.commit()
 
     # Si statut passe à "termine", on envoie un mail au client
     if statut_avant != "termine" and data.statut == "termine":
@@ -280,9 +284,10 @@ def delete_intervention(
     if not i:
         raise HTTPException(status_code=404, detail="Intervention non trouvée")
     db.delete(i)
-    db.commit()
-    
+    db.flush()
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Suppression intervention",
@@ -290,6 +295,7 @@ def delete_intervention(
         entite_id=i.id,
         details=f"Intervention #{i.id} supprimée"
     )
+    db.commit()
 
     
     return {"message": "Intervention supprimée avec succès"}

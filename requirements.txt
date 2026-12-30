@@ -24,6 +24,7 @@ pillow
 jose
 supabase
 apscheduler
+XlsxWriter>=3.2,<4
 
 
 

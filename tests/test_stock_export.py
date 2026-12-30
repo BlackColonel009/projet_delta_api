@@ -100,6 +100,7 @@ class StockExportTest(unittest.TestCase):
         ]
         current_user = SimpleNamespace(
             id=7,
+            active_enterprise_id=1,
             is_main_user=True,
             parent_user_id=None,
             parent_user=None,

@@ -140,10 +140,11 @@ def create_client(
         enterprise_id=enterprise_id,
     )
     db.add(client)
-    db.commit()
+    db.flush()
     db.refresh(client)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout client",
@@ -151,6 +152,7 @@ def create_client(
         entite_id=client.id,
         details=f"Client ajouté : {client.nom} ({client.telephone})"
     )
+    db.commit()
 
     return client
 
@@ -319,10 +321,11 @@ def update_client(
     for key, value in data.dict().items():
         setattr(client, key, value)
 
-    db.commit()
+    db.flush()
     db.refresh(client)
-    
+
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Modification client",
@@ -330,6 +333,7 @@ def update_client(
         entite_id=client.id,
         details=f"Client modifié : {client.nom} ({client.telephone})"
     )
+    db.commit()
 
     
     return client
@@ -351,9 +355,10 @@ def delete_client(
 
     try:
         db.delete(client)
-        db.commit()
-        
+        db.flush()
+
         log_action(
+            commit=False,
             db=db,
             current_user=current_user,
             action="Suppression client",
@@ -361,6 +366,7 @@ def delete_client(
             entite_id=client.id,
             details=f"Client supprimé : {client.nom} ({client.telephone})"
         )
+        db.commit()
         
         return {"message": "Client supprimé avec succès"}
     

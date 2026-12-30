@@ -25,11 +25,14 @@ class ContactSchemaTests(unittest.TestCase):
         )
         self.assertIsNone(supplier.email)
 
-    def test_name_and_phone_are_required_for_new_contacts(self):
+    def test_name_required_for_both_phone_required_only_for_client(self):
         with self.assertRaises(ValidationError):
             ClientCreate(nom=" ", telephone="+22890000000")
         with self.assertRaises(ValidationError):
-            FournisseurCreate(nom="Fournisseur", telephone=" ")
+            ClientCreate(nom="Client", telephone=" ")
+        with self.assertRaises(ValidationError):
+            FournisseurCreate(nom=" ")
+        self.assertIsNone(FournisseurCreate(nom="Fournisseur", telephone=" ").telephone)
 
     def test_invalid_non_empty_email_is_rejected(self):
         with self.assertRaises(ValidationError):

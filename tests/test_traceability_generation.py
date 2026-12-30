@@ -35,6 +35,7 @@ class TraceabilityGenerationTests(unittest.TestCase):
             produit_id=56,
             suffix="Wisdom",
             commande_achat_id=8,
+            enterprise_id=1,
         )
         # Même si l'unité 113 est supprimée définitivement, la séquence SQL
         # continue et ne recrée jamais sa traçabilité.
@@ -43,12 +44,14 @@ class TraceabilityGenerationTests(unittest.TestCase):
             produit_id=56,
             suffix="Wisdom",
             commande_achat_id=9,
+            enterprise_id=1,
         )
 
         self.assertEqual(first.tracabilite, "TRAC-56-00000113-Wisdom")
         self.assertEqual(second.tracabilite, "TRAC-56-00000124-Wisdom")
         self.assertNotEqual(first.tracabilite, second.tracabilite)
         self.assertEqual(first.commande_achat_id, 8)
+        self.assertEqual(first.enterprise_id, 1)
 
     def test_purchase_rejects_zero_or_negative_quantity(self):
         for quantity in (0, -1):

@@ -1,5 +1,5 @@
-from datetime import datetime
 from datetime import datetime, timedelta
+from app.services.invoice_order_state import reopen_order
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -130,28 +130,26 @@ async def create_paiement(
     else:
         facture.statut = "non payée"
 
-    db.commit()
-    db.refresh(paiement)
-
-     # 📧 Envoi de mail au client (si vente uniquement et email présent)
-    if facture.client and facture.client.email:
-        try:
-            await envoyer_mail_confirmation_paiement(facture.client, facture, paiement, total_paye)
-        except Exception as e:
-            print("Erreur lors de l'envoi de l'email de paiement :", e)
-
-
     # 📝 Log global du paiement
     log_action(
+        commit=False,
         db=db,
         current_user=current_user,
         action="Ajout paiement",
         type_entite="paiement",
         entite_id=paiement.id,
-        details=f"Paiement de {paiement.montant:.2f} € pour Facture #{facture.id} via {paiement.moyen_paiement}"
+        details=f"Paiement de {paiement.montant:.2f} {paiement.devise} pour Facture #{facture.id} via {paiement.moyen_paiement}"
     )
+    invoice_id = facture.id
+    db.commit()
 
-    return {"message": f"Paiement enregistré sur la facture #{facture.id}"}
+    # L'échec d'un courriel ne doit pas inciter à encaisser une deuxième fois.
+    try:
+        if facture.type.value == "vente" and facture.client and facture.client.email:
+            await envoyer_mail_confirmation_paiement(facture.client, facture, paiement, total_paye)
+    except Exception as e:
+        print("Erreur lors de l'envoi de l'email de paiement :", type(e).__name__)
+    return {"message": f"Paiement enregistré sur la facture #{invoice_id}"}
 
 async def envoyer_mail_confirmation_paiement(client, facture, paiement, total_paye):
     language = language_of(facture.user)
@@ -230,6 +228,8 @@ def delete_paiement(
         raise HTTPException(status_code=404, detail="Paiement non trouvé")
 
     facture = paiement.facture
+    if facture.statut == "annulée":
+        raise HTTPException(409, "Impossible de modifier les paiements d’une facture annulée.")
 
     db.delete(paiement)
     db.flush()
@@ -247,67 +247,20 @@ def delete_paiement(
     else:
         facture.statut = "non payée"
 
-    # Une suppression peut rouvrir une facture auparavant soldee. La relance
-    # de paiement doit alors reprendre, au lieu de laisser le suivi dans le
-    # scenario de fidelisation.
-    if total_paye < facture.total_ttc and facture.type.value == "vente":
-        commande_ouverte = db.query(CommandeVente).filter(
-            CommandeVente.id == facture.commande_id,
-            CommandeVente.enterprise_id == facture.enterprise_id,
-        ).first()
-        if commande_ouverte:
-            commande_ouverte.statut = "en_attente"
-            followup = db.query(ClientFollowup).filter(
-                ClientFollowup.commande_id == commande_ouverte.id,
-                ClientFollowup.enterprise_id == facture.enterprise_id,
-            ).first()
-            if followup:
-                followup.type_followup = "relance_paiement"
-                followup.statut = FollowupStatus.en_attente
-                followup.payment_reminder_enabled = True
-                delay = followup.delai_avant_relance or 2
-                followup.date_prochain_envoi = datetime.utcnow() + timedelta(
-                    days=delay
-                )
-
-    # Sans aucun paiement, les unites redeviennent disponibles pour la vente.
-    if total_paye <= 0:
-        if facture.type.value == "vente":
-            commande = db.query(CommandeVente).filter(
-                CommandeVente.id == facture.commande_id,
-                CommandeVente.enterprise_id == facture.enterprise_id,
-            ).first()
-            if commande:
-                unites = db.query(UniteProduit).filter(
-                    UniteProduit.commande_vente_id == commande.id,
-                    UniteProduit.enterprise_id == facture.enterprise_id,
-                    UniteProduit.statut.in_(["en cours", "vendu"])
-                ).all()
-
-                for unite in unites:
-                    unite.statut = "en cours"
-                    unite.date_modification = datetime.utcnow()
-
-                    log_action(
-                        db=db,
-                        current_user=current_user,
-                        action="Réinitialisation unité",
-                        type_entite="unite_produit",
-                        entite_id=unite.id,
-                        details=f"Unité {unite.tracabilite} remise à en cours (annulation paiement)"
-                    )
-
-    db.commit()
+    if total_paye < facture.total_ttc:
+        reopen_order(db, facture)
 
     # 📝 Log global
     log_action(
         db=db,
         current_user=current_user,
         action="Suppression paiement",
+        commit=False,
         type_entite="paiement",
         entite_id=paiement_id,
         details=f"Paiement supprimé pour Facture #{facture.id} — Nouveau statut : {facture.statut}"
     )
 
+    db.commit()
     return {"message": "Paiement supprimé avec succès."}
 

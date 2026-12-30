@@ -6,8 +6,7 @@ from app.models.model_produit import Produit
 from app.services.enterprise_service import actor_enterprise_id, enterprise_scope_filter
 from typing import List
 from app.schemas.galerie_schema import GalerieOut
-import shutil, os
-from uuid import uuid4
+from app.services.media_transaction import commit_image
 from datetime import datetime
 from app.utils.permissions import check_role
 from app.schemas.user_schema import RoleEnum
@@ -35,25 +34,14 @@ def ajouter_photo_galerie(
     if not produit:
         raise HTTPException(status_code=404, detail="Produit non trouvé")
 
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid4()}.{ext}"
-    path = os.path.join("upload", "galerie", filename)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
     g = GaleriePhoto(
         produit_id=produit_id,
         enterprise_id=actor_enterprise_id(current_user),
-        image_url=f"/static/galerie/{filename}",
         date_ajout=datetime.utcnow()
     )
     db.add(g)
-    db.commit()
-    db.refresh(g)
-
-    return {"message": "Image ajoutée à la galerie", "image_url": g.image_url}
+    url = commit_image(db, g, "galerie", file)
+    return {"message": "Image ajoutée à la galerie", "image_url": url}
 
 
 @router.put("/{image_id}", response_model=dict)
@@ -71,25 +59,8 @@ def update_image_galerie(
     if not image:
         raise HTTPException(status_code=404, detail="Image non trouvée")
 
-    # Supprimer ancienne image si présente
-    if image.image_url:
-        old_path = image.image_url.replace("/static", "upload")
-        if os.path.exists(old_path):
-            os.remove(old_path)
-
-    # Enregistrer la nouvelle image
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid4()}.{ext}"
-    path = os.path.join("upload", "galerie", filename)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    image.image_url = f"/static/galerie/{filename}"
-    db.commit()
-    db.refresh(image)
-
-    return {"message": "Image mise à jour avec succès", "image_url": image.image_url}
+    url = commit_image(db, image, "galerie", file)
+    return {"message": "Image mise à jour avec succès", "image_url": url}
 
 @router.delete("/{image_id}", response_model=dict)
 def delete_image_galerie(
@@ -105,14 +76,7 @@ def delete_image_galerie(
     if not image:
         raise HTTPException(status_code=404, detail="Image non trouvée")
 
-    # Supprimer le fichier de stockage si présent
-    if image.image_url:
-        path = image.image_url.replace("/static", "upload")
-        if os.path.exists(path):
-            os.remove(path)
-
-    db.delete(image)
-    db.commit()
+    commit_image(db, image, "galerie", delete=True)
 
     return {"message": "Image supprimée avec succès"}
 

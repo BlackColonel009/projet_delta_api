@@ -44,7 +44,7 @@ def create_categorie(
     )
     db.add(categorie)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
@@ -134,7 +134,7 @@ def update_categorie(
     
     
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
@@ -173,6 +173,7 @@ def delete_categorie(
         db=db,
         current_user=current_user,
         action="Suppression catégorie",
+        commit=False,
         type_entite="categorie",
         entite_id=categorie.id,
         details=f"Catégorie supprimée : {categorie.nom}"
