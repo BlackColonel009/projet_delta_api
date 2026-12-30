@@ -231,6 +231,9 @@ def delete_paiement(
     if facture.statut == "annulée":
         raise HTTPException(409, "Impossible de modifier les paiements d’une facture annulée.")
 
+    from app.models.model_depense import Depense
+    if db.query(Depense.id).filter(Depense.payment_id == paiement.id).first():
+        raise HTTPException(409, "Ce règlement finance une dépense. Vérifiez la caisse avant de le supprimer.")
     db.delete(paiement)
     db.flush()
 

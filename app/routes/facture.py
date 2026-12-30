@@ -737,6 +737,11 @@ def annuler_facture(
     if facture.statut == "annulée":
         raise HTTPException(status_code=400, detail="Cette facture a déjà été annulée")
 
+    from app.models.model_depense import Depense
+    if db.query(Depense.id).join(Paiement, Paiement.id == Depense.payment_id).filter(
+        Paiement.facture_id == facture.id
+    ).first():
+        raise HTTPException(409, "Cette facture finance une dépense. Vérifiez la caisse avant de l’annuler.")
     facture.statut = "annulée"
 
     # 🧾 Traitement selon le type de facture

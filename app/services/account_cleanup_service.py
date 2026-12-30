@@ -13,7 +13,7 @@ from app.models.model_commande import (
     LigneCommandeAchat,
     LigneCommandeVente,
 )
-from app.models.model_depense import Depense
+from app.models.model_depense import Depense, CashEnvelope
 from app.models.model_depot import Depot
 from app.models.model_depot_service import DepotService
 from app.models.model_depot_tarif import DepotTarif
@@ -59,6 +59,8 @@ def clear_company_operational_data(db: Session, owner_id: int) -> None:
     db.query(AssemblyUnit).filter(AssemblyUnit.assembly_id.in_(assembly_ids)).delete(synchronize_session=False)
     db.query(Assembly).filter(Assembly.enterprise_id.in_(enterprise_ids)).delete(synchronize_session=False)
 
+    db.query(Depense).filter(Depense.user_id == owner_id).delete(synchronize_session=False)
+    db.query(CashEnvelope).filter(CashEnvelope.enterprise_id.in_(enterprise_ids)).delete(synchronize_session=False)
     db.query(Paiement).filter(
         or_(Paiement.user_id == owner_id, Paiement.facture_id.in_(invoice_ids))
     ).delete(synchronize_session=False)
@@ -148,9 +150,6 @@ def clear_company_operational_data(db: Session, owner_id: int) -> None:
             Notification.sub_user_id.in_(sub_user_ids),
         )
     ).delete(synchronize_session=False)
-    db.query(Depense).filter(Depense.user_id == owner_id).delete(
-        synchronize_session=False
-    )
     db.query(Rapport).filter(
         or_(Rapport.user_id == owner_id, Rapport.sub_user_id.in_(sub_user_ids))
     ).delete(synchronize_session=False)

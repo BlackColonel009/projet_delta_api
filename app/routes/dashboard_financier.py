@@ -12,8 +12,10 @@ from app.services.enterprise_service import actor_enterprise_id
 from app.schemas.user_schema import RoleEnum
 from app.utils.subscription_guard import require_subscription_feature
 from app.utils.permissions import check_role
+from app.routes.caisse import router as cash_router
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard Financier"])
+router.include_router(cash_router)
 
 
 @router.get(
@@ -96,6 +98,7 @@ def _payment_total(
     ).filter(
         Facture.enterprise_id == owner_id,
         Facture.type == invoice_type,
+        Paiement.enterprise_id == owner_id,
         Facture.statut != "annulée",
         extract("year", Paiement.date_paiement) == selected_year,
     ).scalar() or 0
