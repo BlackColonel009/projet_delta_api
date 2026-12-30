@@ -4,7 +4,8 @@
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Request
+from app.utils.page_access import check_request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -68,7 +69,7 @@ async def get_current_sub_user(token: str = Depends(oauth2_scheme), db: Session 
         raise credentials_exception
 
 # ✅ Reccuperer les sous-utilisateur, utilisateur et utilisateur manager
-async def get_active_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+async def get_active_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db), request: Request = None):
     credentials_exception = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
@@ -92,6 +93,8 @@ async def get_active_user(token: str = Depends(oauth2_scheme), db: Session = Dep
             # On ajoute dynamiquement quelques attributs utiles
             sub_user.parent_email = parent_email
             sub_user.is_main_user = False
+            if request is not None:
+                check_request(sub_user, request)
             return sub_user
 
         # Main user

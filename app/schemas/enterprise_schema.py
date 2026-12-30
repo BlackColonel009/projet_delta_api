@@ -97,6 +97,7 @@ class EnterpriseOut(BaseModel):
 
 
 class EnterpriseContextOut(BaseModel):
+    page_access: dict[str, bool] = Field(default_factory=dict)
     group_id: int
     group_name: str
     owner_user_id: int

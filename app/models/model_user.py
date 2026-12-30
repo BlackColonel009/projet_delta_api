@@ -1,7 +1,7 @@
 from sqlalchemy import Column, Float, Integer, String, Boolean, ForeignKey
 from sqlalchemy.orm import relationship
 from app.database import Base
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, JSON
 from datetime import datetime
 
 class User(Base):
@@ -84,6 +84,7 @@ class SubUser(Base):
     username = Column(String, nullable=False)
     password_hash = Column(String, nullable=False)
     role = Column(String, nullable=False)
+    page_access = Column(JSON, nullable=True)
     avatar_url = Column(String, nullable=True)
     bio = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

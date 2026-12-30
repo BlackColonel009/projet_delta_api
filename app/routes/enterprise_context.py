@@ -50,6 +50,8 @@ from app.utils.subscription_guard import (
 )
 
 
+from app.utils.page_access import effective_access
+
 router = APIRouter(prefix="/enterprises", tags=["Multi-entreprises"])
 
 
@@ -85,6 +87,7 @@ def get_enterprise_context(
     _, default_enterprise = resolve_default_enterprise(db, current_user)
     return {
         "group_id": group.id,
+        "page_access": effective_access(current_user),
         "group_name": group.name,
         "owner_user_id": group.owner_user_id,
         "role": membership.role,

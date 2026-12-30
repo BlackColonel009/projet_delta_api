@@ -1,4 +1,5 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Request
+from app.utils.page_access import granted_read
 from app.schemas.user_schema import RoleEnum
 from app.utils.subscription_guard import require_active_subscription
 from app.utils.enterprise_context import (
@@ -42,6 +43,7 @@ def check_role(required_roles: list):
             get_active_enterprise_context
         ),
         _ = Depends(require_active_subscription),  # 👈 abonnement vérifié ici
+        request: Request = None,
     ):
         current_user = enterprise_context.actor
         # Attributs transitoires non persistés : les routes migrées peuvent
@@ -65,6 +67,9 @@ def check_role(required_roles: list):
         # Le Directeur agit sur toutes les entreprises du groupe, sans obtenir
         # pour autant les opérations de propriété protégées par require_main_user.
         if str(getattr(current_user, "role", "")).strip().lower() == "directeur":
+            return current_user
+
+        if required_roles and granted_read(current_user, request):
             return current_user
 
         # 🔴 Sub-user → vérification du rôle

@@ -18,7 +18,8 @@ from app.utils.permissions import check_role
 from app.schemas.user_schema import RoleEnum
 from app.utils.logger import log_action
 from app.models.model_unite_produit import UniteProduit
-from app.services.enterprise_service import actor_enterprise_id
+from app.services.enterprise_service import actor_enterprise_id, enterprise_scope_filter
+from app.utils.permissions import All_required
 from app.services.unit_reassignment_service import (
     count_available_units,
     refresh_available_product_quantity,
@@ -183,8 +184,10 @@ def confirm_add_after_scan(
     }
 
 @router.get("/find_by_tracabilite/{tracabilite}")
-def find_product_by_tracabilite(tracabilite: str, db: Session = Depends(get_db)):
-    produit = db.query(Produit).filter(Produit.tracabilite == tracabilite).first()
+def find_product_by_tracabilite(tracabilite: str, db: Session = Depends(get_db),
+                                current_user=Depends(All_required())):
+    produit = db.query(Produit).filter(Produit.tracabilite == tracabilite,
+                                       enterprise_scope_filter(Produit, current_user)).first()
     if not produit:
         raise HTTPException(status_code=404, detail="Aucun produit trouvé avec cette tracabilité.")
     return {

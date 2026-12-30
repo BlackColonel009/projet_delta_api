@@ -10,6 +10,7 @@ from datetime import date, datetime
 from app.schemas.depense_schema import DepenseCreate, DepenseOut
 from app.utils.security import get_current_user
 from app.utils.permissions import check_role
+from app.utils.page_access import check_pages
 from app.schemas.user_schema import RoleEnum
 from app.utils.logger import log_action
 from app.services.enterprise_service import (
@@ -29,6 +30,8 @@ def create_depense(
     current_user=Depends(check_role([RoleEnum.admin, RoleEnum.caissier]))
 ):
     parent_user_id = actor_owner_id(current_user)
+    if data.payment_id or data.envelope_id or data.envelope_name:
+        check_pages(current_user, "/dashboard/caisse")
     envelope_id = allocate(db, current_user, data)
     depense = Depense(
         libelle=data.libelle, montant=data.montant, categorie=data.categorie,

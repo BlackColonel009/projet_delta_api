@@ -37,6 +37,8 @@ from app.utils.security import (
 )
 from app.database import get_db
 from app.utils.logger import log_action
+from pydantic import StrictBool
+from app.utils.page_access import PAGES
 from app.utils.permissions import All_required, check_role
 from app.utils.subscription_guard import (
     enforce_subscription_quota,
@@ -313,6 +315,7 @@ def list_my_subusers(
             "id": sub.id,
             "username": sub.username,
             "role": sub.role,
+            "page_access": sub.page_access or {},
             "bio": sub.bio,
             "avatar_url": sub.avatar_url,
             "telephone": sub.telephone,
@@ -323,6 +326,25 @@ def list_my_subusers(
         }
         for sub, membership, enterprise in rows
     ]
+
+
+@router.put("/subuser/{sub_id}/access", tags=["SubUsers"])
+def set_page_access(sub_id: int, access: dict[str, StrictBool],
+                    current_user: User = Depends(require_main_user),
+                    db: Session = Depends(get_db)):
+    if access.keys() - PAGES:
+        raise HTTPException(422, "Rubrique inconnue ou réservée.")
+    sub = db.query(SubUser).filter(
+        SubUser.id == sub_id, SubUser.parent_user_id == current_user.id
+    ).with_for_update().first()
+    if sub is None:
+        raise HTTPException(404, "Collaborateur introuvable.")
+    previous = sub.page_access or {}
+    sub.page_access = access
+    log_action(db, "Accès aux rubriques", "sub-user", sub.id, current_user,
+               f"{sub.username}: {previous} -> {access}", commit=False)
+    db.commit()
+    return {"page_access": access}
 
 
 @router.put("/theme", tags=["Users"])
